@@ -15,6 +15,11 @@ export interface WorkspaceTab {
   warmAcp?: boolean;
   contextPct?: number;
   edited?: boolean;
+  ptyId?: string;
+  terminalKind?: 'shell' | 'agy' | 'resume' | 'skill';
+  terminalCwd?: string;
+  terminalSessionId?: string;
+  terminalChatSessionId?: string;
 }
 
 export const CLOSED_TABS_LIMIT = 10;
@@ -79,9 +84,18 @@ export function pushClosedTab(stack: WorkspaceTab[], tab: WorkspaceTab): Workspa
  * WIN-13: Resume at launch restores session tabs, terminal tabs, and edited drafts only (never view tabs).
  */
 export function filterRestorableTabs(tabs: WorkspaceTab[]): WorkspaceTab[] {
-  return tabs.filter((t) => {
-    if (t.kind === 'view') return false;
-    if (t.kind === 'draft') return Boolean(t.edited);
-    return t.kind === 'session' || t.kind === 'terminal';
-  });
+  let termCount = 0;
+  return tabs
+    .filter((t) => {
+      if (t.kind === 'view') return false;
+      if (t.kind === 'draft') return Boolean(t.edited);
+      if (t.kind === 'terminal') {
+        // TRM-08: restore up to 20 PowerShell/skill tabs (never agy/resume tabs)
+        if (t.terminalKind === 'agy' || t.terminalKind === 'resume') return false;
+        termCount += 1;
+        return termCount <= 20;
+      }
+      return t.kind === 'session';
+    })
+    .map((t) => (t.kind === 'terminal' ? { ...t, ptyId: undefined } : t));
 }

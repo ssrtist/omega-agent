@@ -6,6 +6,7 @@ import {
   listenShell,
   onCloseRequested,
   pickDialog,
+  ptyClose,
   setNativeZoom,
   setTitlebarTheme,
   shellRun,
@@ -312,6 +313,7 @@ class AppStore {
   artifactList = $state<ArtifactEntry[]>([]);
   activeArtifact = $state<ArtifactEntry | null>(null);
   keepArtifactOpen = $state(false);
+  terminalChatLines = $state(200);
 
   // Tabs
   tabs = $state<WorkspaceTab[]>([]);
@@ -2029,6 +2031,35 @@ class AppStore {
     this.scheduleSaveWorkspace();
   }
 
+  openTerminalTab(
+    kind: 'shell' | 'agy' | 'resume' | 'skill' = 'shell',
+    cwd?: string,
+    sessionId?: string,
+    customTitle?: string,
+  ): void {
+    const targetCwd = cwd || this.workspace || this.defaultCwd;
+    const folderLabel = targetCwd.split(/[\\/]/).filter(Boolean).pop() || 'Terminal';
+    const title =
+      customTitle ||
+      (kind === 'agy'
+        ? `agy (new): ${folderLabel}`
+        : kind === 'resume'
+          ? `agy: ${sessionId?.slice(0, 8) ?? folderLabel}`
+          : `pwsh: ${folderLabel}`);
+    const id = `term-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const tab: WorkspaceTab = {
+      id,
+      kind: 'terminal',
+      title,
+      terminalKind: kind,
+      terminalCwd: targetCwd,
+      terminalSessionId: sessionId,
+    };
+    this.tabs = [...this.tabs, tab];
+    this.selectTab(id);
+    this.scheduleSaveWorkspace();
+  }
+
   openViewTab(viewId: string, title: string): void {
     const existing = this.tabs.find((t) => t.kind === 'view' && t.viewId === viewId);
     if (existing) {
@@ -2104,6 +2135,10 @@ class AppStore {
       // ENG-09: closing a session tab ends its warm ACP process (now or after turn)
       call('acp_close', { id }).catch(() => {});
       this.acpWarmIds = this.acpWarmIds.filter((w) => w !== id);
+    }
+    if (removed.kind === 'terminal' && removed.ptyId) {
+      // TRM-07: closing a terminal tab terminates its ConPTY job tree
+      ptyClose(removed.ptyId).catch(() => {});
     }
     this.scheduleSaveWorkspace();
   }
@@ -2283,6 +2318,12 @@ class AppStore {
     switch (id) {
       case 'session.new':
         this.openNewDraft();
+        break;
+      case 'window.console':
+        this.openTerminalTab('shell');
+        break;
+      case 'terminal.agy':
+        this.openTerminalTab('agy');
         break;
       case 'view.refresh':
         await this.refreshSessions();

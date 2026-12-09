@@ -10,6 +10,7 @@ pub mod models;
 pub mod notify;
 pub mod permask;
 pub mod preview;
+pub mod pty;
 pub mod quota;
 pub mod sessions;
 pub mod shellperm;
@@ -209,51 +210,57 @@ async fn setup(action: String, _args: Option<Value>) -> Result<Value, String> {
 
 #[tauri::command]
 async fn pty_open(
+    app: AppHandle,
     webview: Webview,
-    _args: Value,
-    _on_data: Channel<InvokeResponseBody>,
+    state: State<'_, AppState>,
+    args: Value,
+    on_data: Channel<InvokeResponseBody>,
 ) -> Result<Value, String> {
     ensure_main_webview(&webview)?;
-    Err("pty_open will be implemented in Milestone 6".into())
+    let ws = state.core.workspace.clone();
+    let agy = state.core.engine_info.path.clone();
+    tauri::async_runtime::spawn_blocking(move || pty::pty_open(Some(app), &ws, &agy, args, Some(on_data)))
+        .await
+        .map_err(|e| format!("pty_open join error: {e}"))?
 }
 
 #[tauri::command]
-async fn pty_write(webview: Webview, _id: String, _data: String) -> Result<(), String> {
+async fn pty_write(webview: Webview, id: String, data: String) -> Result<(), String> {
     ensure_main_webview(&webview)?;
-    Err("pty_write will be implemented in Milestone 6".into())
+    pty::pty_write(&id, &data)
 }
 
 #[tauri::command]
 async fn pty_resize(
     webview: Webview,
-    _id: String,
-    _cols: u16,
-    _rows: u16,
+    id: String,
+    cols: u16,
+    rows: u16,
 ) -> Result<(), String> {
     ensure_main_webview(&webview)?;
-    Err("pty_resize will be implemented in Milestone 6".into())
+    pty::pty_resize(&id, cols, rows)
 }
 
 #[tauri::command]
-async fn pty_close(webview: Webview, _id: String) -> Result<(), String> {
+async fn pty_close(webview: Webview, id: String) -> Result<(), String> {
     ensure_main_webview(&webview)?;
-    Err("pty_close will be implemented in Milestone 6".into())
+    pty::pty_close(&id)
 }
 
 #[tauri::command]
 async fn pty_attach(
     webview: Webview,
-    _id: String,
-    _on_data: Channel<InvokeResponseBody>,
-) -> Result<(), String> {
+    id: String,
+    on_data: Channel<InvokeResponseBody>,
+) -> Result<Value, String> {
     ensure_main_webview(&webview)?;
-    Err("pty_attach will be implemented in Milestone 6".into())
+    pty::pty_attach(&id, on_data)
 }
 
 #[tauri::command]
 async fn pty_list(webview: Webview) -> Result<Vec<Value>, String> {
     ensure_main_webview(&webview)?;
-    Ok(Vec::new())
+    Ok(pty::pty_list())
 }
 
 #[tauri::command]
@@ -421,6 +428,7 @@ pub fn run(workspace_arg: Option<String>) {
                         state.core.shutdown();
                     }
                     shellrun::shutdown_all();
+                    pty::shutdown_all();
                     remove_instance_if_ours(&ws_for_exit);
                 }
             });

@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
@@ -90,6 +90,60 @@ export async function shellStop(run: string): Promise<void> {
 export async function listenShell(handler: (ev: ShellEvent) => void): Promise<UnlistenFn> {
   if (!isTauriEnv()) return () => {};
   return listen<ShellEvent>('sh-shell', (ev) => handler(ev.payload));
+}
+
+export async function ptyOpen(
+  args: { kind: string; cwd?: string; sessionId?: string; cols?: number; rows?: number },
+  onBytes: (chunk: Uint8Array) => void,
+): Promise<{ id: string; kind: string; shell: string; folder: string; pid: number }> {
+  if (!isTauriEnv()) {
+    return { id: `mock-pty-${Date.now()}`, kind: args.kind, shell: 'pwsh', folder: args.cwd ?? '', pid: 0 };
+  }
+  const ch = new Channel<ArrayBuffer>();
+  ch.onmessage = (msg) => {
+    if (msg instanceof ArrayBuffer) {
+      onBytes(new Uint8Array(msg));
+    } else if (ArrayBuffer.isView(msg)) {
+      onBytes(new Uint8Array((msg as ArrayBufferView).buffer));
+    }
+  };
+  return invoke('pty_open', { args, onData: ch });
+}
+
+export async function ptyWrite(id: string, data: string): Promise<void> {
+  if (!isTauriEnv()) return;
+  await invoke('pty_write', { id, data });
+}
+
+export async function ptyResize(id: string, cols: number, rows: number): Promise<void> {
+  if (!isTauriEnv()) return;
+  await invoke('pty_resize', { id, cols, rows });
+}
+
+export async function ptyClose(id: string): Promise<void> {
+  if (!isTauriEnv()) return;
+  await invoke('pty_close', { id });
+}
+
+export async function ptyAttach(
+  id: string,
+  onBytes: (chunk: Uint8Array) => void,
+): Promise<{ snapshot: string; dropped: number; exit: number | null }> {
+  if (!isTauriEnv()) return { snapshot: '', dropped: 0, exit: null };
+  const ch = new Channel<ArrayBuffer>();
+  ch.onmessage = (msg) => {
+    if (msg instanceof ArrayBuffer) {
+      onBytes(new Uint8Array(msg));
+    } else if (ArrayBuffer.isView(msg)) {
+      onBytes(new Uint8Array((msg as ArrayBufferView).buffer));
+    }
+  };
+  return invoke('pty_attach', { id, onData: ch });
+}
+
+export async function ptyList(): Promise<{ id: string; kind: string; shell: string; folder: string; pid: number }[]> {
+  if (!isTauriEnv()) return [];
+  return invoke('pty_list');
 }
 
 export async function listenSh(handler: (events: ShEvent[]) => void): Promise<UnlistenFn> {

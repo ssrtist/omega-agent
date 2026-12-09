@@ -35,12 +35,12 @@
 | **M3** | Primary `agy acp` Engine, Warm Pool, Permissions (`shellperm`/`permask`), `harness-ask`, Inbox, Relays & Sub-agents | 53 | 0 | Core (`agy acp --stdio` primary, `permask`, sub-agents) | Done |
 | **M4** | Context Gauge, Prompt Cache Chip, `agy usage` Quota, Hand-off, Large Sessions, Attention Center & Notifications | 19 | 0 | Moderate (`agy` token/cache usage, `agy usage` quota) | Done |
 | **M5** | Right Pane (Artifacts / Steps / Help), Embedded Browser, Viewers & Links | 24 | 0 | Unchanged + auto-surface `brain/<cid>` artifacts | Done |
-| **M6** | Terminals (ConPTY) & `agy`-Powered Terminal Chat | 16 | 0 | Minor (`agy` shell tab, `agy -p` Terminal Chat) | Pending |
+| **M6** | Terminals (ConPTY) & `agy`-Powered Terminal Chat | 16 | 0 | Minor (`agy` shell tab, `agy -p` Terminal Chat) | Done |
 | **M7** | Connector Runtime Foundation, Built-in Work Types, CLI Adapter, CLI List, Editor & Secrets (Engine-Agnostic) | 36 | 40 | Engine-agnostic (+ `CT-18` `AGY_*`/`GEMINI_*` scrub) | Pending |
 | **M8** | Web Adapter, Web List, Email & Messaging Kinds (`cli` & `web`), Work Cache, New-Item Notifications, Triage & `item:` Links (Engine-Agnostic) | 28 | 71 | Engine-agnostic (all 71 web/email/msg/cache/notif tests) | Pending |
 | **M9** | Automations, Send To, `agy` Instructions & Engine Rule, Skills Hub, Custom Agents, Profiles, Settings & Palette | 57 | 2 | Moderate (`systemPrompt.append`, `~/.gemini/skills/`) | Pending |
 | **M10** | `agy` Accounts, Doctor, Updates, Setup Wizard, Install/Uninstall, Backup/Restore, Packaging & Final Audit | 25 | 1 | Minor (`agy acp --login`, `agy` Doctor check) | Pending |
-| **Total** | **Complete Simple Harness (`agy.exe`)** | **419** | **114** | **533 / 533 mapped 1-to-1** | **257 / 533 done** |
+| **Total** | **Complete Simple Harness (`agy.exe`)** | **419** | **114** | **533 / 533 mapped 1-to-1** | **273 / 533 done** |
 
 ---
 
@@ -288,11 +288,11 @@ Legend: *(blank)* = verbatim to spec · `agy` = engine-adapted to `agy.exe` · `
 | [x] | `FVW-02` | M5 |  | [x] | `FVW-03` | M5 |  | [x] | `RPN-07` | M5 |  |
 | [x] | `RPN-08` | M5 |  | [x] | `LNK-01` | M5 |  | [x] | `LNK-02` | M5 |  |
 | [x] | `LNK-03` | M5 |  | [x] | `LNK-04` | M5 |  | [x] | `LNK-05` | M5 |  |
-| [ ] | `TRM-01` | M6 | agy | [ ] | `TRM-02` | M6 |  | [ ] | `TRM-03` | M6 |  |
-| [ ] | `TRM-04` | M6 |  | [ ] | `TRM-05` | M6 |  | [ ] | `TRM-06` | M6 |  |
-| [ ] | `TRM-07` | M6 |  | [ ] | `TRM-08` | M6 | agy | [ ] | `TCH-01` | M6 | agy |
-| [ ] | `TCH-02` | M6 | agy | [ ] | `TCH-03` | M6 | agy | [ ] | `TCH-04` | M6 | agy |
-| [ ] | `TCH-05` | M6 | agy | [ ] | `TCH-06` | M6 | agy | [ ] | `TCH-07` | M6 | agy |
+| [x] | `TRM-01` | M6 | agy | [x] | `TRM-02` | M6 |  | [x] | `TRM-03` | M6 |  |
+| [x] | `TRM-04` | M6 |  | [x] | `TRM-05` | M6 |  | [x] | `TRM-06` | M6 |  |
+| [x] | `TRM-07` | M6 |  | [x] | `TRM-08` | M6 | agy | [x] | `TCH-01` | M6 | agy |
+| [x] | `TCH-02` | M6 | agy | [x] | `TCH-03` | M6 | agy | [x] | `TCH-04` | M6 | agy |
+| [x] | `TCH-05` | M6 | agy | [x] | `TCH-06` | M6 | agy | [x] | `TCH-07` | M6 | agy |
 | [ ] | `WRK-01` | M7 |  | [ ] | `WRK-02` | M7 |  | [ ] | `WRK-03` | M7 |  |
 | [ ] | `WRK-04` | M7 |  | [ ] | `WRK-05` | M7 |  | [ ] | `WRK-07` | M7 |  |
 | [ ] | `WRK-09` | M7 |  | [ ] | `WRK-11` | M8 |  | [ ] | `WRK-12` | M8 |  |
@@ -344,7 +344,7 @@ Legend: *(blank)* = verbatim to spec · `agy` = engine-adapted to `agy.exe` · `
 | [x] | `LIM-01` | M1 |  | [ ] | `LIM-02` | M10 |  | [x] | `LIM-05` | M3 | agy-simp |
 | [x] | `LIM-06` | M3 | agy | [x] | `LIM-07` | M3 | agy | [x] | `LIM-08` | M2 | agy-simp |
 | [x] | `LIM-09` | M3 | agy | [x] | `LIM-10` | M3 |  | [ ] | `LIM-11` | M9 |  |
-| [x] | `LIM-12` | M4 |  | [x] | `LIM-13` | M2 |  | [ ] | `LIM-14` | M6 | agy |
+| [x] | `LIM-12` | M4 |  | [x] | `LIM-13` | M2 |  | [x] | `LIM-14` | M6 | agy |
 | [x] | `LIM-15` | M5 |  | [ ] | `LIM-16` | M9 |  | [x] | `LIM-17` | M1 |  |
 | [ ] | `LIM-18` | M10 |  | [ ] | `LIM-19` | M8 |  | [ ] | `LIM-20` | M7 |  |
 | [ ] | `LIM-21` | M8 |  | [ ] | `LIM-22` | M7 |  | [ ] | `LIM-23` | M7 |  |

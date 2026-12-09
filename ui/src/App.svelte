@@ -14,6 +14,7 @@
   import StartHereCard from './components/StartHereCard.svelte';
   import StatusBar from './components/StatusBar.svelte';
   import TabStrip from './components/TabStrip.svelte';
+  import TerminalTab from './components/TerminalTab.svelte';
   import WhatsNewModal from './components/WhatsNewModal.svelte';
   import { RAIL_WIDTH, SPLITTER_WIDTH } from './lib/layout.ts';
   import { isDestructiveChoice } from './lib/permissions.ts';
@@ -377,6 +378,10 @@
             bind:text={composerText}
             bind:textareaEl={composerEl}
           />
+        {:else if store.activeTab?.kind === 'terminal'}
+          {#key store.activeTab.id}
+            <TerminalTab tab={store.activeTab} />
+          {/key}
         {:else if store.activeTab}
           <div class="tab-placeholder">
             <h2>{store.activeTab.title}</h2>
