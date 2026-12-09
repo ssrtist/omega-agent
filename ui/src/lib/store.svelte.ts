@@ -28,6 +28,19 @@ import {
   type LayoutPreset,
 } from './layout.ts';
 import {
+  buildAttentionRows,
+  STALL_ATTENTION_MS,
+  type AttentionRow,
+} from './attention.ts';
+import {
+  buildStartHereSteps,
+  HANDOFF_PROMPT,
+  selectStartupHints,
+  type SessionContextReading,
+  type StartHereState,
+  type StartHereStep,
+} from './guidance.ts';
+import {
   exportConversationMarkdown,
   foldEvents,
   formatPromptWithChips,
@@ -269,6 +282,27 @@ class AppStore {
   relayNotify = $state<'prompt' | 'inbox' | 'off'>('prompt');
   activeSessionEngine = $state<Record<string, 'acp' | 'p'>>({});
 
+  // M4: Context gauge, prompt cache, agy usage quota, large sessions, Attention Center & guidance
+  contextMap = $state<Record<string, SessionContextReading>>({});
+  quotaLow = $state(false);
+  quotaTooltip = $state('');
+  historyChunkMB = $state<6 | 25 | 0>(6);
+  showStartHere = $state(true);
+  startHereState = $state<StartHereState>({
+    signedIn: false,
+    policyChosen: false,
+    projectOpened: false,
+    sessionStarted: false,
+    skillOrConnectorTried: false,
+    automationCreated: false,
+  });
+  hintsOpen = $state(false);
+  hintsEnabled = $state(true);
+  seenHints = $state<string[]>([]);
+  whatsNewOpen = $state(false);
+  upgradedFromVersion = $state('');
+  handoffSourceId = $state<string | null>(null);
+
   // Tabs
   tabs = $state<WorkspaceTab[]>([]);
   activeTabId = $state<string | null>(null);
@@ -486,19 +520,43 @@ class AppStore {
 
       await this.refreshSessions();
       await this.refreshM3State();
+      await this.refreshQuota(false);
+      await this.refreshContextUsage();
       if (this.activeTab?.kind === 'session') {
         await this.loadSessionData(this.activeTab.id);
       }
 
-      // Periodic refresh: 15 s perm_attend heartbeat + relays, 30 s sessions list
+      // Check setup banner dismissal for current version (FIN-01)
+      if (this.setupBannerVisible) {
+        const b = await call<{ dismissedVersion?: string | null }>('setup_banner_get').catch(
+          () => ({ dismissedVersion: null }),
+        );
+        if (b?.dismissedVersion === this.version) {
+          this.setupBannerVisible = false;
+        }
+      }
+
+      // Auto-tick Start here items based on current environment (STH-01)
+      this.startHereState = {
+        ...this.startHereState,
+        signedIn: this.engineOk,
+        projectOpened: Boolean(this.workspace && !this.workspace.endsWith('Default')),
+        sessionStarted: Object.keys(this.sessionMeta).length > 0,
+      };
+
+      // Periodic refresh: 15 s perm_attend heartbeat + context usage + relays, 30 s sessions list
       let tickCount = 0;
       this.pollTimer = setInterval(() => {
         tickCount += 1;
         this.sendPermAttend();
         if (typeof document !== 'undefined' && document.hidden) return;
+        this.refreshContextUsage();
         this.refreshRelays();
         if (tickCount % 2 === 0) {
           this.refreshSessions();
+        }
+        if (tickCount % 20 === 0) {
+          this.refreshQuota(false);
         }
       }, 15_000);
 
@@ -642,6 +700,25 @@ class AppStore {
           const txt = String(lastAsst?.data?.content ?? '');
           if (txt) this.speakText(lastAsst?.id ?? 'auto', txt);
         }
+        // Complete pending Hand-off if this turn produced the summary (CTX-03)
+        if (this.handoffSourceId === sid && !failed && !steered) {
+          const lastAsst = [...nextEvents].reverse().find((e) => e.type === 'assistant.message');
+          const summary = String(lastAsst?.data?.content ?? '').trim();
+          this.handoffSourceId = null;
+          if (summary) {
+            this.completeHandoff(sid, summary);
+          }
+        }
+        // NTF-01: Fire Windows notification if app is not in front
+        if (typeof document !== 'undefined' && document.hidden && !steered && !cancelled) {
+          const tabTitle = this.tabs.find((t) => t.id === sid)?.title ?? 'Session';
+          this.notifyBackground(
+            sid,
+            failed ? `Turn failed: ${tabTitle}` : `Turn finished: ${tabTitle}`,
+            failed ? stderr.slice(0, 140) || 'Check the session for details.' : 'Ready for your next prompt.',
+          );
+        }
+        this.refreshContextUsage([sid]);
         this.refreshSessions();
         break;
       }
@@ -674,6 +751,9 @@ class AppStore {
         this.tabs = this.tabs.map((t) => (t.id === perm.id ? { ...t, attention: true } : t));
         this.showToast(`Permission needed: ${perm.command.slice(0, 80)}`, 'warn');
         this.announce('Permission request waiting', true);
+        if (typeof document !== 'undefined' && document.hidden) {
+          this.notifyBackground(perm.id, 'Permission needed', perm.command.slice(0, 140));
+        }
         break;
       }
       case 'permission-gone': {
@@ -717,6 +797,9 @@ class AppStore {
           this.tabs = this.tabs.map((t) => (t.id === ask.sid ? { ...t, attention: true } : t));
           this.showToast(`Antigravity asks: ${ask.question.split('\n')[0].slice(0, 90)}`, 'warn');
           this.announce('Question waiting for your answer', true);
+          if (typeof document !== 'undefined' && document.hidden) {
+            this.notifyBackground(ask.sid, 'Antigravity asks', ask.question.split('\n')[0].slice(0, 140));
+          }
         }
         break;
       }
@@ -841,10 +924,11 @@ class AppStore {
   }
 
   async loadSessionData(id: string): Promise<void> {
+    const maxBytes = this.historyChunkMB === 0 ? 512 * 1024 * 1024 : this.historyChunkMB * 1024 * 1024;
     const [evRes, qRes, blkRes] = await Promise.all([
       call<{ offset: number; start: number; size: number; events: ConvEvent[]; truncated: boolean }>(
         'read_events',
-        { id },
+        { id, maxBytes },
       ).catch(() => ({ offset: 0, start: 0, size: 0, events: [], truncated: false })),
       call<QueueSnapshot>('get_queue', { id }).catch(() => ({
         id,
@@ -1191,6 +1275,193 @@ class AppStore {
   async dismissRelay(relayId: string): Promise<void> {
     await call('relay_dismiss', { relay: relayId }).catch(() => {});
     this.relays = this.relays.filter((r) => r.relay !== relayId);
+  }
+
+  // ---- M4: Context gauge, agy usage quota, Hand-off, Large sessions, Attention & Guidance ----
+
+  async loadEarlierEvents(id: string): Promise<void> {
+    const conv = this.conversations[id];
+    if (!conv || !conv.truncated || conv.start <= 0) return;
+    const maxBytes = this.historyChunkMB === 0 ? 25 * 1024 * 1024 : this.historyChunkMB * 1024 * 1024;
+    const earlier = await call<{
+      offset: number;
+      start: number;
+      size: number;
+      events: ConvEvent[];
+      truncated: boolean;
+    }>('read_events', { id, before: conv.start, maxBytes }).catch(() => null);
+    if (!earlier) return;
+    this.conversations = {
+      ...this.conversations,
+      [id]: {
+        ...conv,
+        start: earlier.start,
+        truncated: earlier.truncated,
+        events: [...(earlier.events ?? []), ...conv.events],
+      },
+    };
+  }
+
+  async refreshContextUsage(targetIds?: string[]): Promise<void> {
+    const ids = targetIds ?? this.tabs.filter((t) => t.kind === 'session').map((t) => t.id);
+    if (ids.length === 0) return;
+    const map = await call<Record<string, SessionContextReading>>('context_usage', { ids }).catch(
+      () => null,
+    );
+    if (!map) return;
+    this.contextMap = { ...this.contextMap, ...map };
+    if (this.activeTabId && this.contextMap[this.activeTabId]) {
+      this.activeContextPct = this.contextMap[this.activeTabId].pct;
+    }
+  }
+
+  async refreshQuota(force = false): Promise<void> {
+    const res = await call<{
+      available?: boolean;
+      summary?: string | null;
+      low?: boolean;
+      entries?: { family: string; window: string; remaining_pct: number; resets_at?: string | null }[];
+    }>('auth_quota', { refresh: force }).catch(() => null);
+    if (!res || !res.available) return;
+    this.quotaSummary = res.summary ?? null;
+    this.quotaLow = Boolean(res.low);
+    if (Array.isArray(res.entries) && res.entries.length > 0) {
+      this.quotaTooltip = res.entries
+        .map(
+          (e) =>
+            `${e.family} (${e.window}): ${e.remaining_pct}% left${e.resets_at ? ` · resets ${e.resets_at}` : ''}`,
+        )
+        .join('\n');
+    }
+  }
+
+  async startHandoff(id: string): Promise<void> {
+    this.handoffSourceId = id;
+    this.showToast('Generating hand-off summary…', 'info');
+    await this.sendFromComposer(id, HANDOFF_PROMPT, 'send');
+  }
+
+  async completeHandoff(oldId: string, summary: string): Promise<void> {
+    const oldTab = this.tabs.find((t) => t.id === oldId);
+    const oldMeta = this.sessionMeta[oldId];
+    const baseName = oldTab?.title || oldMeta?.name || 'Session';
+    this.openNewDraft();
+    const newId = this.activeTabId;
+    if (!newId) return;
+    const ds = this.draftSettings[newId];
+    if (ds) {
+      this.draftSettings = {
+        ...this.draftSettings,
+        [newId]: {
+          ...ds,
+          cwd: oldMeta?.cwd || ds.cwd,
+          name: `${baseName} (cont.)`,
+          nameEdited: true,
+          policy: oldMeta?.policy || ds.policy,
+          model: oldMeta?.model || ds.model,
+          effort: oldMeta?.effort || ds.effort,
+          engine: oldMeta?.engine || ds.engine,
+        },
+      };
+    }
+    this.addChip(newId, {
+      kind: 'text',
+      label: `Hand-off from ${baseName}`,
+      value: summary,
+    });
+    await call('move_queue', { from: oldId, to: newId }).catch(() => {});
+    this.showToast(`Hand-off ready in "${baseName} (cont.)".`, 'ok');
+  }
+
+  async releaseContextHold(id: string): Promise<void> {
+    await call('release_hold', { id }).catch(() => {});
+    this.showToast('Resumed queued prompts.', 'ok');
+  }
+
+  async notifyBackground(key: string, title: string, body: string): Promise<void> {
+    await call('notify_show', { key, title, body }).catch(() => {});
+  }
+
+  async dismissSetupBanner(): Promise<void> {
+    this.setupBannerVisible = false;
+    await call('setup_banner_dismiss', { version: this.version }).catch(() => {});
+  }
+
+  getAttentionRows(): AttentionRow[] {
+    const now = Date.now();
+    const stalledIds = new Set<string>();
+    const failedRetryable = new Set<string>();
+    for (const t of this.tabs) {
+      const conv = this.conversations[t.id];
+      if (!conv) continue;
+      if (t.running && conv.lastEventAt > 0 && now - conv.lastEventAt >= STALL_ATTENTION_MS) {
+        stalledIds.add(t.id);
+      }
+      if (t.failed && conv.error?.transient) {
+        failedRetryable.add(t.id);
+      }
+    }
+    return buildAttentionRows({
+      tabs: this.tabs,
+      asks: this.openAsks,
+      permissions: this.openPermissions,
+      relays: this.relays,
+      stalledIds,
+      failedRetryable,
+      newWorkTypes: [],
+      nowMs: now,
+    });
+  }
+
+  async runAttentionAction(row: AttentionRow): Promise<void> {
+    this.attentionOpen = false;
+    switch (row.actionKind) {
+      case 'answer':
+      case 'review':
+      case 'open':
+        this.selectTab(row.targetId);
+        break;
+      case 'retry':
+        this.selectTab(row.targetId);
+        await this.retryLastPrompt(row.targetId);
+        break;
+      case 'stop':
+        await this.stopTurn(row.targetId);
+        break;
+      case 'open_relay':
+        await this.openSession({ id: row.targetId, name: row.title });
+        break;
+      case 'open_work':
+        this.setLeftMode('work');
+        break;
+    }
+  }
+
+  getStartHereSteps(): StartHereStep[] {
+    return buildStartHereSteps(this.startHereState);
+  }
+
+  async handleStartHereAction(step: StartHereStep): Promise<void> {
+    this.startHereState = { ...this.startHereState, [step.id]: true };
+    await this.runCommand(step.commandId);
+  }
+
+  getStartupHints() {
+    return selectStartupHints(this.seenHints, 3);
+  }
+
+  markHintSeen(id: string): void {
+    if (!this.seenHints.includes(id)) {
+      this.seenHints = [...this.seenHints, id];
+    }
+  }
+
+  dismissHints(dontShowAgain: boolean): void {
+    this.hintsOpen = false;
+    if (dontShowAgain) {
+      this.hintsEnabled = false;
+      this.scheduleSaveGlobal();
+    }
   }
 
   cyclePolicy(): void {
@@ -1977,6 +2248,17 @@ class AppStore {
         break;
       case 'attention.open':
         this.attentionOpen = !this.attentionOpen;
+        break;
+      case 'help.hints':
+        this.hintsOpen = true;
+        break;
+      case 'help.whats_new':
+        this.whatsNewOpen = true;
+        break;
+      case 'session.handoff':
+        if (this.activeTab?.kind === 'session') {
+          await this.startHandoff(this.activeTab.id);
+        }
         break;
       case 'file.exit':
         await this.requestClose('exit');

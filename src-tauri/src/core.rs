@@ -1626,7 +1626,77 @@ impl Core {
                 }
                 Ok(json!({ "ok": true }))
             }
-            "context_usage" => Ok(json!({})),
+            "context_usage" => {
+                let ids: Vec<String> = args
+                    .get("ids")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let (conv_map, policy_val) = {
+                    let g = self.inner.lock().map_err(|_| "lock poisoned")?;
+                    (g.session_conv_ids.clone(), g.context_policy.clone())
+                };
+                let mut result = serde_json::Map::new();
+                let mut newly_red: Vec<String> = Vec::new();
+                let mut cleared_red: Vec<String> = Vec::new();
+                for sid in &ids {
+                    let cid = conv_map.get(sid).map(|s| s.as_str());
+                    let info = crate::quota::compute_session_context(
+                        sid,
+                        cid,
+                        None,
+                        if policy_val.is_null() { None } else { Some(&policy_val) },
+                    );
+                    if info.level == "red" {
+                        newly_red.push(sid.clone());
+                    } else {
+                        cleared_red.push(sid.clone());
+                    }
+                    result.insert(sid.clone(), serde_json::to_value(info).unwrap_or(json!({})));
+                }
+                if let Ok(mut g) = self.inner.lock() {
+                    for s in newly_red {
+                        g.red_sessions.insert(s);
+                    }
+                    for s in cleared_red {
+                        g.red_sessions.remove(&s);
+                    }
+                }
+                Ok(Value::Object(result))
+            }
+            "auth_quota" => {
+                let refresh = args.get("refresh").and_then(|v| v.as_bool()).unwrap_or(false);
+                Ok(crate::quota::fetch_agy_quota(&self.engine_info.path, refresh))
+            }
+            "notify_show" => {
+                let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("app");
+                let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("Simple Harness");
+                let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
+                let tag = args.get("tag").and_then(|v| v.as_str());
+                let group = args.get("group").and_then(|v| v.as_str());
+                crate::notify::show_toast(&self.sh_home, key, title, body, tag, group)
+            }
+            "setup_banner_get" => {
+                let p = self.sh_home.join("setup-banner.json");
+                let v = fs::read_to_string(&p)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .unwrap_or_else(|| json!({ "dismissedVersion": null }));
+                Ok(v)
+            }
+            "setup_banner_dismiss" => {
+                let ver = args
+                    .get("version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(env!("CARGO_PKG_VERSION"));
+                let p = self.sh_home.join("setup-banner.json");
+                atomic_write_json(&p, &json!({ "dismissedVersion": ver }))?;
+                Ok(json!({ "dismissedVersion": ver }))
+            }
             "models_list" => {
                 let cache =
                     get_or_refresh_models(&self.sh_home, &self.config, self.engine.as_ref(), false);

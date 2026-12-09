@@ -104,7 +104,15 @@
     </button>
 
     {#if store.quotaSummary}
-      <span class="sb-quota">{store.quotaSummary}</span>
+      <button
+        type="button"
+        class="sb-btn sb-quota"
+        class:low={store.quotaLow}
+        title={store.quotaTooltip || 'Antigravity CLI quota (click to refresh)'}
+        onclick={() => store.refreshQuota(true)}
+      >
+        {store.quotaSummary}
+      </button>
     {/if}
 
     <button
@@ -229,6 +237,10 @@
   .sb-quota,
   .sb-zoom {
     font-variant-numeric: tabular-nums;
+  }
+  .sb-quota.low {
+    color: var(--credits-low);
+    font-weight: 700;
   }
   .acc-catcher {
     position: fixed;

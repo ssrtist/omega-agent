@@ -38,6 +38,10 @@
   let queue = $derived(store.queues[tab.id]);
   let pendingPerms = $derived(store.getActivePermissions(tab.id));
   let activeAsk = $derived(store.getActiveAsk(tab.id));
+  let ctxInfo = $derived(store.contextMap[tab.id]);
+  let showRedLine = $derived(
+    tab.kind === 'session' && Boolean(ctxInfo && ctxInfo.pct >= 85),
+  );
   let isShellMode = $derived(text.trimStart().startsWith('!'));
   let isStarting = $derived(store.startingDraftId === tab.id);
 
@@ -389,6 +393,25 @@
           </button>
         </div>
       {/each}
+    </div>
+  </div>
+{/if}
+
+<!-- M4: Context red-line bar (CTX-02) -->
+{#if showRedLine && ctxInfo}
+  <div class="redline-bar" role="status">
+    <strong>Context {ctxInfo.pct}%</strong>
+    <span class="rl-msg">Queued prompts are paused near the context limit.</span>
+    <div class="rl-acts">
+      <button type="button" class="rl-btn" onclick={() => store.sendFromComposer(tab.id, '/compact', 'send')}>
+        Compact
+      </button>
+      <button type="button" class="rl-btn primary" onclick={() => store.startHandoff(tab.id)}>
+        Hand off
+      </button>
+      <button type="button" class="rl-btn" onclick={() => store.releaseContextHold(tab.id)}>
+        Send anyway
+      </button>
     </div>
   </div>
 {/if}
@@ -872,6 +895,39 @@
     background: var(--bg);
     color: var(--fg);
     font-size: 12px;
+  }
+  .redline-bar {
+    margin: 4px 12px;
+    padding: 6px 10px;
+    border: 1px solid var(--err);
+    border-left: 3px solid var(--err);
+    background: color-mix(in srgb, var(--err) 10%, var(--bg));
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .rl-msg {
+    color: var(--dim);
+    flex: 1;
+  }
+  .rl-acts {
+    display: flex;
+    gap: 6px;
+  }
+  .rl-btn {
+    padding: 3px 9px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .rl-btn.primary {
+    background: var(--acc);
+    border-color: var(--acc);
+    color: var(--on-accent);
   }
   .dr-btn {
     display: inline-flex;

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { formatCacheChip } from '../lib/guidance.ts';
   import { renderMarkdown } from '../lib/md.ts';
   import { foldEvents, type ShellBlock } from '../lib/model.ts';
   import { store } from '../lib/store.svelte.ts';
@@ -41,6 +42,34 @@
   let inboxCount = $derived((store.inboxMessages[tab.id] ?? []).length);
   let tabRelays = $derived(store.relays.filter((r) => r.sid === tab.id));
   let isWarmAcp = $derived(store.acpWarmIds.includes(tab.id));
+  let ctxInfo = $derived(store.contextMap[tab.id]);
+  let cacheChip = $derived(
+    formatCacheChip(ctxInfo, Boolean(tab.running), Boolean(store.getActiveAsk(tab.id))),
+  );
+  let ctxTooltip = $derived.by(() => {
+    if (!ctxInfo) return '';
+    const lines = [
+      `Context: ${ctxInfo.tokens.toLocaleString()} / ${ctxInfo.limit.toLocaleString()} tokens (${ctxInfo.pct}%)${ctxInfo.measured ? '' : ' (estimate)'}`,
+      `Model: ${ctxInfo.model}`,
+    ];
+    if (ctxInfo.largestTools.length > 0) {
+      lines.push('Largest tool results:');
+      for (const t of ctxInfo.largestTools) {
+        lines.push(`- ${t.tool}: ${Math.round(t.size / 1024)} KB (turn ${t.turn})`);
+      }
+    }
+    return lines.join('\n');
+  });
+
+  async function onLoadEarlier() {
+    const prevHeight = scrollEl?.scrollHeight ?? 0;
+    const prevTop = scrollEl?.scrollTop ?? 0;
+    await store.loadEarlierEvents(tab.id);
+    await tick();
+    if (scrollEl) {
+      scrollEl.scrollTop = prevTop + (scrollEl.scrollHeight - prevHeight);
+    }
+  }
 
   let matchCount = $derived.by(() => {
     const q = store.findQuery.trim().toLowerCase();
@@ -125,6 +154,25 @@
           <span class="ch-pill" class:warm={isWarmAcp}>
             {(meta?.engine ?? store.activeSessionEngine[tab.id]) === 'acp' ? '⚡ ACP' : '◷ Stream'}
           </span>
+          {#if ctxInfo && ctxInfo.tokens > 0}
+            <span
+              class="ch-pill"
+              class:warn={ctxInfo.level === 'amber'}
+              class:danger={ctxInfo.level === 'red'}
+              title={ctxTooltip}
+            >
+              ◔ {ctxInfo.pct}%
+            </span>
+          {/if}
+          {#if cacheChip}
+            <span
+              class="ch-pill"
+              class:warm={cacheChip.state === 'warm' || cacheChip.state === 'active'}
+              title={ctxInfo ? `Cache TTL ${ctxInfo.cacheTtlSec}s · ${ctxInfo.coldRewrites} cold rewrites` : 'Prompt cache'}
+            >
+              {cacheChip.label}
+            </span>
+          {/if}
         {/if}
         {#if subagents.length > 0}
           <button
@@ -285,6 +333,7 @@
     {#if conv?.truncated}
       <div class="large-note">
         <span>Large session: showing the most recent part only.</span>
+        <button type="button" class="act-btn" onclick={onLoadEarlier}>Load earlier</button>
       </div>
     {/if}
 

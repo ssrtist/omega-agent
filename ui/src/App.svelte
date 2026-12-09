@@ -1,22 +1,27 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import AttentionDrawer from './components/AttentionDrawer.svelte';
   import Composer from './components/Composer.svelte';
   import ConversationView from './components/ConversationView.svelte';
   import FileMenu from './components/FileMenu.svelte';
+  import HintCard from './components/HintCard.svelte';
   import Icon from './components/Icon.svelte';
   import LeftPane from './components/LeftPane.svelte';
   import ModalDialog from './components/ModalDialog.svelte';
   import Ribbon from './components/Ribbon.svelte';
   import RightPane from './components/RightPane.svelte';
   import SplashOverlay from './components/SplashOverlay.svelte';
+  import StartHereCard from './components/StartHereCard.svelte';
   import StatusBar from './components/StatusBar.svelte';
   import TabStrip from './components/TabStrip.svelte';
+  import WhatsNewModal from './components/WhatsNewModal.svelte';
   import { RAIL_WIDTH, SPLITTER_WIDTH } from './lib/layout.ts';
   import { isDestructiveChoice } from './lib/permissions.ts';
   import { store } from './lib/store.svelte.ts';
 
   let composerText = $state('');
   let composerEl: HTMLTextAreaElement | undefined = $state();
+  let attentionDrawerRef: { stepSelection: (reverse?: boolean) => unknown } | undefined = $state();
 
   onMount(() => {
     store.init();
@@ -220,9 +225,13 @@
             store.runCommand('help.shortcuts');
             return;
           }
-          if (k === 'j' && !e.shiftKey) {
+          if (k === 'j') {
             e.preventDefault();
-            store.runCommand('attention.open');
+            if (store.attentionOpen) {
+              attentionDrawerRef?.stepSelection(e.shiftKey);
+            } else {
+              store.attentionOpen = true;
+            }
             return;
           }
           if (k === 'k' && !e.shiftKey) {
@@ -315,7 +324,7 @@
       <button type="button" class="banner-btn primary" onclick={() => store.runCommand('help.doctor')}>
         Finish setup
       </button>
-      <button type="button" class="banner-btn" onclick={() => (store.setupBannerVisible = false)}>
+      <button type="button" class="banner-btn" onclick={() => store.dismissSetupBanner()}>
         Not now
       </button>
     </div>
@@ -379,11 +388,19 @@
           <div class="empty-home">
             <h2>Simple Harness</h2>
             <p>Pick a session under Sessions on the left, or start a new one.</p>
-            <p class="dim">Go to… (Ctrl+K) › Start here shows the first-run checklist again.</p>
             <button type="button" class="home-new-btn" onclick={() => store.openNewDraft()}>
               <Icon name="add" size={14} />
               <span>New session</span>
             </button>
+            {#if store.showStartHere}
+              <StartHereCard
+                steps={store.getStartHereSteps()}
+                onStepAction={(step) => store.handleStartHereAction(step)}
+                onHide={() => (store.showStartHere = false)}
+              />
+            {:else}
+              <p class="dim">Go to… (Ctrl+K) › Start here shows the first-run checklist again.</p>
+            {/if}
           </div>
         {/if}
       </div>
@@ -472,6 +489,40 @@
         ×
       </button>
     </div>
+  {/if}
+
+  {#if store.attentionOpen}
+    <AttentionDrawer
+      bind:this={attentionDrawerRef}
+      rows={store.getAttentionRows()}
+      uiMode={store.uiMode}
+      onAction={(row) => store.runAttentionAction(row)}
+      onClose={() => (store.attentionOpen = false)}
+    />
+  {/if}
+
+  {#if store.hintsOpen}
+    <HintCard
+      hints={store.getStartupHints()}
+      onSeen={(id) => store.markHintSeen(id)}
+      onDismiss={(dontShow) => store.dismissHints(dontShow)}
+    />
+  {/if}
+
+  {#if store.whatsNewOpen}
+    <WhatsNewModal
+      fromVersion={store.upgradedFromVersion}
+      toVersion={store.version}
+      onShowTopic={() => {
+        store.whatsNewOpen = false;
+        store.toggleRightPane('help');
+      }}
+      onReleaseNotes={() => {
+        store.whatsNewOpen = false;
+        store.toggleRightPane('help');
+      }}
+      onClose={() => (store.whatsNewOpen = false)}
+    />
   {/if}
 
   {#if store.modal}
