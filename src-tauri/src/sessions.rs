@@ -65,6 +65,13 @@ pub fn transcript_path(session_id: &str) -> PathBuf {
         .join("transcript.jsonl")
 }
 
+pub fn transcript_mtime_ms(session_id: &str) -> Option<u64> {
+    let meta = fs::metadata(transcript_path(session_id)).ok()?;
+    let modified = meta.modified().ok()?;
+    let dur = modified.duration_since(UNIX_EPOCH).ok()?;
+    Some(dur.as_millis() as u64)
+}
+
 /// Extract the clean user text from `<USER_REQUEST>...</USER_REQUEST>` wrapper if present.
 pub fn extract_user_request(raw: &str) -> String {
     if let Some(start) = raw.find("<USER_REQUEST>") {

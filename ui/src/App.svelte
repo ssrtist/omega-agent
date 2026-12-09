@@ -12,6 +12,7 @@
   import StatusBar from './components/StatusBar.svelte';
   import TabStrip from './components/TabStrip.svelte';
   import { RAIL_WIDTH, SPLITTER_WIDTH } from './lib/layout.ts';
+  import { isDestructiveChoice } from './lib/permissions.ts';
   import { store } from './lib/store.svelte.ts';
 
   let composerText = $state('');
@@ -101,6 +102,43 @@
           store.fileMenuOpen = !store.fileMenuOpen;
           return;
         }
+        // M3: Permission & Question hotkeys (PRM-04, ASK-04, ASK-06)
+        const activeSid = store.activeTab?.id;
+        if (activeSid && !e.shiftKey) {
+          const ak = e.key.toLowerCase();
+          const perms = store.getActivePermissions(activeSid);
+          const ask = store.getActiveAsk(activeSid);
+          if (ak === 'o' && perms.length > 0) {
+            e.preventDefault();
+            store.answerPermission(perms[0].id, perms[0].requestId, 'once');
+            return;
+          }
+          if (ak === 'd' && perms.length > 0) {
+            e.preventDefault();
+            store.answerPermission(perms[0].id, perms[0].requestId, 'deny');
+            return;
+          }
+          if (ak === 's') {
+            if (ask) {
+              e.preventDefault();
+              store.skipAsk(ask);
+              return;
+            }
+            if (perms.length > 0 && perms[0].options.includes('allow_always')) {
+              e.preventDefault();
+              store.answerPermission(perms[0].id, perms[0].requestId, 'session');
+              return;
+            }
+          }
+          if (ak === 'r' && ask && ask.recommend && ask.recommend >= 1 && ask.recommend <= ask.choices.length) {
+            const recChoice = ask.choices[ask.recommend - 1];
+            if (!isDestructiveChoice(recChoice)) {
+              e.preventDefault();
+              store.answerAsk(ask, recChoice);
+              return;
+            }
+          }
+        }
       }
 
       // F6 / Shift+F6 pane focus cycle (A11Y-01)
@@ -140,6 +178,11 @@
           if (k === 'b' && !e.shiftKey) {
             e.preventDefault();
             store.toggleLeftPane();
+            return;
+          }
+          if (k === 'p' && e.shiftKey) {
+            e.preventDefault();
+            store.cyclePolicy();
             return;
           }
           if (k === 'm' && e.shiftKey) {

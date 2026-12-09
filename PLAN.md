@@ -32,7 +32,7 @@
 |---|---|---:|---:|---|---|
 | **M1** | Skeleton, Engine Trait, IPC, Window Shell, Themes & Test Harness | 71 | 0 | Minor (`EngineBackend` trait, `agyPath`) | Done |
 | **M2** | Project Folders, Antigravity Sessions, `agy -p` Stream-JSON Engine, Conversation View, Composer & Queue/Steer/Stop | 90 | 0 | Core (`agy -p stream-json`, `brain/` sessions, `agy models`) | Done |
-| **M3** | Primary `agy acp` Engine, Warm Pool, Permissions (`shellperm`/`permask`), `harness-ask`, Inbox, Relays & Sub-agents | 53 | 0 | Core (`agy acp --stdio` primary, `permask`, sub-agents) | Pending |
+| **M3** | Primary `agy acp` Engine, Warm Pool, Permissions (`shellperm`/`permask`), `harness-ask`, Inbox, Relays & Sub-agents | 53 | 0 | Core (`agy acp --stdio` primary, `permask`, sub-agents) | Done |
 | **M4** | Context Gauge, Prompt Cache Chip, `agy usage` Quota, Hand-off, Large Sessions, Attention Center & Notifications | 19 | 0 | Moderate (`agy` token/cache usage, `agy usage` quota) | Pending |
 | **M5** | Right Pane (Artifacts / Steps / Help), Embedded Browser, Viewers & Links | 24 | 0 | Unchanged + auto-surface `brain/<cid>` artifacts | Pending |
 | **M6** | Terminals (ConPTY) & `agy`-Powered Terminal Chat | 16 | 0 | Minor (`agy` shell tab, `agy -p` Terminal Chat) | Pending |
@@ -40,7 +40,7 @@
 | **M8** | Web Adapter, Web List, Email & Messaging Kinds (`cli` & `web`), Work Cache, New-Item Notifications, Triage & `item:` Links (Engine-Agnostic) | 28 | 71 | Engine-agnostic (all 71 web/email/msg/cache/notif tests) | Pending |
 | **M9** | Automations, Send To, `agy` Instructions & Engine Rule, Skills Hub, Custom Agents, Profiles, Settings & Palette | 57 | 2 | Moderate (`systemPrompt.append`, `~/.gemini/skills/`) | Pending |
 | **M10** | `agy` Accounts, Doctor, Updates, Setup Wizard, Install/Uninstall, Backup/Restore, Packaging & Final Audit | 25 | 1 | Minor (`agy acp --login`, `agy` Doctor check) | Pending |
-| **Total** | **Complete Simple Harness (`agy.exe`)** | **419** | **114** | **533 / 533 mapped 1-to-1** | **161 / 533 done** |
+| **Total** | **Complete Simple Harness (`agy.exe`)** | **419** | **114** | **533 / 533 mapped 1-to-1** | **214 / 533 done** |
 
 ---
 
@@ -245,18 +245,18 @@ Legend: *(blank)* = verbatim to spec · `agy` = engine-adapted to `agy.exe` · `
 | [x] | `NEW-02` | M2 |  | [x] | `NEW-03` | M2 |  | [x] | `NEW-04` | M2 |  |
 | [x] | `NEW-05` | M2 |  | [x] | `NEW-06` | M2 |  | [x] | `NEW-07` | M2 |  |
 | [x] | `NEW-08` | M2 |  | [x] | `NEW-09` | M2 |  | [x] | `ENG-01` | M2 | agy |
-| [ ] | `ENG-02` | M3 | agy | [x] | `ENG-03` | M2 | agy | [ ] | `ENG-04` | M3 | agy |
-| [ ] | `ENG-05` | M3 | agy-simp | [ ] | `ENG-06` | M3 | agy | [ ] | `ENG-07` | M3 | agy |
-| [ ] | `ENG-08` | M3 | agy | [ ] | `ENG-09` | M3 | agy | [ ] | `ENG-10` | M3 | agy |
-| [ ] | `ENG-11` | M3 | agy | [ ] | `ENG-12` | M3 | agy | [x] | `ENG-13` | M2 | agy |
+| [x] | `ENG-02` | M3 | agy | [x] | `ENG-03` | M2 | agy | [x] | `ENG-04` | M3 | agy |
+| [x] | `ENG-05` | M3 | agy-simp | [x] | `ENG-06` | M3 | agy | [x] | `ENG-07` | M3 | agy |
+| [x] | `ENG-08` | M3 | agy | [x] | `ENG-09` | M3 | agy | [x] | `ENG-10` | M3 | agy |
+| [x] | `ENG-11` | M3 | agy | [x] | `ENG-12` | M3 | agy | [x] | `ENG-13` | M2 | agy |
 | [x] | `ENG-14` | M2 | agy | [x] | `ENG-15` | M2 | agy | [x] | `ENG-16` | M2 | agy |
 | [x] | `ENG-17` | M2 | agy | [x] | `ENG-18` | M2 | agy | [x] | `ENG-19` | M2 | agy |
 | [x] | `ENG-20` | M2 | agy | [x] | `ENG-21` | M2 | agy-simp | [x] | `ENG-22` | M2 | agy |
-| [x] | `ENG-23` | M2 | agy-simp | [ ] | `PRM-01` | M3 | agy | [ ] | `PRM-02` | M3 | agy |
-| [ ] | `PRM-03` | M3 | agy | [ ] | `PRM-04` | M3 | agy | [ ] | `PRM-05` | M3 | agy |
-| [ ] | `PRM-06` | M3 | agy | [ ] | `PRM-07` | M3 | agy | [ ] | `PRM-08` | M3 | agy |
-| [ ] | `PRM-09` | M3 | agy | [ ] | `PRM-10` | M3 | agy | [ ] | `PRM-11` | M3 | agy |
-| [ ] | `PRM-12` | M3 | agy | [ ] | `PRM-13` | M3 | agy | [x] | `CNV-01` | M2 |  |
+| [x] | `ENG-23` | M2 | agy-simp | [x] | `PRM-01` | M3 | agy | [x] | `PRM-02` | M3 | agy |
+| [x] | `PRM-03` | M3 | agy | [x] | `PRM-04` | M3 | agy | [x] | `PRM-05` | M3 | agy |
+| [x] | `PRM-06` | M3 | agy | [x] | `PRM-07` | M3 | agy | [x] | `PRM-08` | M3 | agy |
+| [x] | `PRM-09` | M3 | agy | [x] | `PRM-10` | M3 | agy | [x] | `PRM-11` | M3 | agy |
+| [x] | `PRM-12` | M3 | agy | [x] | `PRM-13` | M3 | agy | [x] | `CNV-01` | M2 |  |
 | [x] | `CNV-02` | M2 |  | [x] | `CNV-03` | M2 |  | [x] | `CNV-04` | M2 |  |
 | [x] | `CNV-05` | M2 |  | [x] | `CNV-06` | M2 |  | [x] | `CNV-07` | M2 |  |
 | [x] | `CNV-08` | M2 |  | [x] | `CNV-09` | M2 |  | [x] | `CNV-10` | M2 |  |
@@ -269,15 +269,15 @@ Legend: *(blank)* = verbatim to spec · `agy` = engine-adapted to `agy.exe` · `
 | [x] | `CMP-14` | M2 |  | [x] | `CMP-15` | M2 |  | [x] | `QUE-01` | M2 |  |
 | [x] | `QUE-02` | M2 |  | [x] | `QUE-03` | M2 |  | [x] | `QUE-04` | M2 |  |
 | [x] | `QUE-05` | M2 |  | [x] | `QUE-06` | M2 |  | [x] | `QUE-07` | M2 |  |
-| [ ] | `ASK-01` | M3 |  | [ ] | `ASK-02` | M3 |  | [ ] | `ASK-03` | M3 |  |
-| [ ] | `ASK-04` | M3 |  | [ ] | `ASK-05` | M3 |  | [ ] | `ASK-06` | M3 |  |
-| [ ] | `ASK-07` | M3 |  | [ ] | `ASK-08` | M3 |  | [ ] | `ASK-09` | M3 |  |
-| [ ] | `ASK-10` | M3 |  | [ ] | `ASK-11` | M3 |  | [ ] | `ASK-12` | M3 |  |
-| [ ] | `ASK-13` | M3 |  | [ ] | `INB-01` | M3 |  | [ ] | `INB-02` | M3 |  |
-| [ ] | `RLY-01` | M3 |  | [ ] | `RLY-02` | M3 |  | [ ] | `RLY-03` | M3 |  |
-| [ ] | `RLY-04` | M3 |  | [ ] | `RLY-05` | M3 |  | [ ] | `SUB-01` | M3 | agy |
-| [ ] | `SUB-02` | M3 | agy | [ ] | `SUB-03` | M3 | agy | [ ] | `SUB-04` | M3 | agy |
-| [ ] | `SUB-05` | M3 | agy | [ ] | `CTX-01` | M4 | agy | [ ] | `CTX-02` | M4 | agy |
+| [x] | `ASK-01` | M3 |  | [x] | `ASK-02` | M3 |  | [x] | `ASK-03` | M3 |  |
+| [x] | `ASK-04` | M3 |  | [x] | `ASK-05` | M3 |  | [x] | `ASK-06` | M3 |  |
+| [x] | `ASK-07` | M3 |  | [x] | `ASK-08` | M3 |  | [x] | `ASK-09` | M3 |  |
+| [x] | `ASK-10` | M3 |  | [x] | `ASK-11` | M3 |  | [x] | `ASK-12` | M3 |  |
+| [x] | `ASK-13` | M3 |  | [x] | `INB-01` | M3 |  | [x] | `INB-02` | M3 |  |
+| [x] | `RLY-01` | M3 |  | [x] | `RLY-02` | M3 |  | [x] | `RLY-03` | M3 |  |
+| [x] | `RLY-04` | M3 |  | [x] | `RLY-05` | M3 |  | [x] | `SUB-01` | M3 | agy |
+| [x] | `SUB-02` | M3 | agy | [x] | `SUB-03` | M3 | agy | [x] | `SUB-04` | M3 | agy |
+| [x] | `SUB-05` | M3 | agy | [ ] | `CTX-01` | M4 | agy | [ ] | `CTX-02` | M4 | agy |
 | [ ] | `CTX-03` | M4 | agy | [ ] | `CTX-04` | M4 | agy | [ ] | `CTX-05` | M4 | agy |
 | [ ] | `CRD-01` | M4 | agy | [ ] | `LRG-01` | M4 | agy | [ ] | `LRG-02` | M4 | agy |
 | [ ] | `LRG-03` | M4 | agy | [ ] | `RPN-01` | M5 |  | [ ] | `RPN-02` | M5 |  |
@@ -341,9 +341,9 @@ Legend: *(blank)* = verbatim to spec · `agy` = engine-adapted to `agy.exe` · `
 | [ ] | `SWZ-06` | M10 |  | [ ] | `PKG-01` | M10 |  | [ ] | `PKG-02` | M10 |  |
 | [ ] | `PKG-03` | M10 |  | [ ] | `PKG-04` | M10 | agy | [ ] | `BAK-01` | M10 |  |
 | [ ] | `BAK-02` | M10 |  | [ ] | `KEY-01` | M9 |  | [ ] | `KEY-02` | M9 |  |
-| [x] | `LIM-01` | M1 |  | [ ] | `LIM-02` | M10 |  | [ ] | `LIM-05` | M3 | agy-simp |
-| [ ] | `LIM-06` | M3 | agy | [ ] | `LIM-07` | M3 | agy | [x] | `LIM-08` | M2 | agy-simp |
-| [ ] | `LIM-09` | M3 | agy | [ ] | `LIM-10` | M3 |  | [ ] | `LIM-11` | M9 |  |
+| [x] | `LIM-01` | M1 |  | [ ] | `LIM-02` | M10 |  | [x] | `LIM-05` | M3 | agy-simp |
+| [x] | `LIM-06` | M3 | agy | [x] | `LIM-07` | M3 | agy | [x] | `LIM-08` | M2 | agy-simp |
+| [x] | `LIM-09` | M3 | agy | [x] | `LIM-10` | M3 |  | [ ] | `LIM-11` | M9 |  |
 | [ ] | `LIM-12` | M4 |  | [x] | `LIM-13` | M2 |  | [ ] | `LIM-14` | M6 | agy |
 | [ ] | `LIM-15` | M5 |  | [ ] | `LIM-16` | M9 |  | [x] | `LIM-17` | M1 |  |
 | [ ] | `LIM-18` | M10 |  | [ ] | `LIM-19` | M8 |  | [ ] | `LIM-20` | M7 |  |

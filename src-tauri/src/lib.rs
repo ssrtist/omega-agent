@@ -1,10 +1,14 @@
 #![recursion_limit = "256"]
 
+pub mod acp;
+pub mod ask;
 pub mod config;
 pub mod core;
 pub mod engine;
 pub mod models;
+pub mod permask;
 pub mod sessions;
+pub mod shellperm;
 pub mod shellrun;
 pub mod titlebar;
 pub mod workspace;

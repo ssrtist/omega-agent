@@ -3,6 +3,7 @@
   import { renderMarkdown } from '../lib/md.ts';
   import { foldEvents, type ShellBlock } from '../lib/model.ts';
   import { store } from '../lib/store.svelte.ts';
+  import { buildResumeWorkPrompt, deriveSubagents } from '../lib/subagents.ts';
   import type { WorkspaceTab } from '../lib/tabs.ts';
   import Icon from './Icon.svelte';
 
@@ -16,6 +17,7 @@
   let scrollEl: HTMLDivElement | undefined = $state();
   let findInputEl: HTMLInputElement | undefined = $state();
   let stickToBottom = $state(true);
+  let subPanelOpen = $state(false);
 
   $effect(() => {
     if (store.findOpen) {
@@ -32,6 +34,13 @@
   let items = $derived(
     conv ? foldEvents(conv.events, conv.streamingDelta, Boolean(tab.running)) : [],
   );
+  let subagents = $derived(conv ? deriveSubagents(conv.events) : []);
+  let subRunning = $derived(subagents.filter((s) => s.status === 'running').length);
+  let subDone = $derived(subagents.filter((s) => s.status === 'done').length);
+  let subFailed = $derived(subagents.filter((s) => s.status === 'failed').length);
+  let inboxCount = $derived((store.inboxMessages[tab.id] ?? []).length);
+  let tabRelays = $derived(store.relays.filter((r) => r.sid === tab.id));
+  let isWarmAcp = $derived(store.acpWarmIds.includes(tab.id));
 
   let matchCount = $derived.by(() => {
     const q = store.findQuery.trim().toLowerCase();
@@ -113,10 +122,46 @@
               : 'Read only'}
         </span>
         {#if store.uiMode === 'power'}
-          <span class="ch-pill">
-            {meta?.engine === 'acp' ? '⚡ ACP' : '◷ Stream'}
+          <span class="ch-pill" class:warm={isWarmAcp}>
+            {(meta?.engine ?? store.activeSessionEngine[tab.id]) === 'acp' ? '⚡ ACP' : '◷ Stream'}
           </span>
         {/if}
+        {#if subagents.length > 0}
+          <button
+            type="button"
+            class="ch-btn sub-chip"
+            class:has-fail={subFailed > 0}
+            onclick={() => (subPanelOpen = !subPanelOpen)}
+          >
+            {#if store.uiMode === 'simple'}
+              {subagents.length} {subagents.length === 1 ? 'helper' : 'helpers'}
+            {:else}
+              Sub-agents {subRunning} running · {subDone} done{subFailed > 0 ? ` · ${subFailed} failed` : ''}
+            {/if}
+            {#if inboxCount > 0}
+              <span class="inb-badge">{inboxCount}</span>
+            {/if}
+          </button>
+        {/if}
+        {#each tabRelays as rel (rel.relay)}
+          {#if store.uiMode === 'power' || rel.state === 'exited' || rel.state === 'stalled'}
+            <span class="rel-pill" class:done={rel.state === 'finished'} class:bad={rel.state === 'exited'} class:warn={rel.state === 'stalled'}>
+              <button type="button" class="rel-open" onclick={() => store.openSession({ id: rel.relay, name: rel.name })}>
+                {rel.name} · {rel.state}
+              </button>
+              {#if rel.state === 'exited'}
+                <button type="button" class="rel-mini" onclick={() => store.resumeRelay(rel.relay, meta?.cwd)}>
+                  Resume
+                </button>
+              {/if}
+              {#if rel.state === 'finished' || rel.state === 'exited'}
+                <button type="button" class="rel-mini" aria-label="Dismiss relay" onclick={() => store.dismissRelay(rel.relay)}>
+                  ×
+                </button>
+              {/if}
+            </span>
+          {/if}
+        {/each}
         {#if tab.running}
           <button
             type="button"
@@ -137,6 +182,62 @@
         </button>
       </div>
     </header>
+    {#if subPanelOpen && subagents.length > 0}
+      <div class="sub-panel" role="region" aria-label="Sub-agents">
+        {#each subagents as sub (sub.id)}
+          <div class="sub-row" class:fail={sub.status === 'failed'}>
+            <div class="sub-main">
+              <strong>{sub.name}</strong>
+              <span class="sub-st">{sub.status === 'failed' ? 'failed ✗' : sub.status}</span>
+              {#if sub.error}
+                <span class="sub-err">{sub.error}</span>
+              {/if}
+            </div>
+            <div class="sub-acts">
+              {#if sub.status === 'running'}
+                <button
+                  type="button"
+                  class="act-btn"
+                  onclick={() =>
+                    store.postToInbox(
+                      tab.id,
+                      `st-${sub.id.slice(0, 8)}`,
+                      `@${sub.name} Give a brief status update on your progress.`,
+                      true,
+                    )}
+                >
+                  Ask for status
+                </button>
+                <button
+                  type="button"
+                  class="act-btn danger"
+                  onclick={() =>
+                    store.postToInbox(
+                      tab.id,
+                      `stop-${sub.id.slice(0, 8)}`,
+                      `@${sub.name} Wrap up and stop now, reporting what you have done so far.`,
+                      true,
+                    )}
+                >
+                  Ask to stop
+                </button>
+              {:else if sub.status === 'failed' && onInsertIntoPrompt}
+                <button
+                  type="button"
+                  class="act-btn primary"
+                  onclick={() => {
+                    onInsertIntoPrompt(buildResumeWorkPrompt(sub));
+                    subPanelOpen = false;
+                  }}
+                >
+                  Resume work…
+                </button>
+              {/if}
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
   {/if}
 
   <!-- Find bar (Ctrl+F, CNV-13) -->
@@ -772,5 +873,95 @@
     color: var(--dim);
     text-align: right;
     margin-top: 4px;
+  }
+  .ch-pill.warm {
+    color: var(--engine-warm-fg);
+    border-color: var(--engine-warm-fg);
+  }
+  .sub-chip.has-fail {
+    border-color: var(--err);
+    color: var(--danger-text);
+  }
+  .inb-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--acc);
+    color: var(--on-accent);
+    font-size: 11px;
+    margin-left: 4px;
+  }
+  .sub-panel {
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .sub-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 8px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    font-size: 12px;
+  }
+  .sub-row.fail {
+    border-color: var(--err);
+  }
+  .sub-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .sub-st {
+    font-size: 11px;
+    color: var(--dim);
+  }
+  .sub-err {
+    font-size: 11.5px;
+    color: var(--danger-text);
+  }
+  .sub-acts {
+    display: flex;
+    gap: 5px;
+  }
+  .rel-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    font-size: 11px;
+  }
+  .rel-pill.done {
+    border-color: var(--ok);
+    color: var(--ok);
+  }
+  .rel-pill.bad {
+    border-color: var(--err);
+    color: var(--danger-text);
+  }
+  .rel-pill.warn {
+    border-color: var(--warn);
+    color: var(--warn);
+  }
+  .rel-open,
+  .rel-mini {
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-size: 11px;
+    cursor: pointer;
+    padding: 1px 3px;
   }
 </style>

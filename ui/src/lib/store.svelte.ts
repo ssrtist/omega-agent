@@ -40,6 +40,13 @@ import {
   type ShellBlock,
 } from './model.ts';
 import {
+  parseReadOnlyFallbackQuestion,
+  type ChoiceStyle,
+  type OpenAsk,
+  type OpenPermission,
+} from './permissions.ts';
+import { deriveSubagents, type RelayInfo } from './subagents.ts';
+import {
   cycleActiveTab,
   filterRestorableTabs,
   moveActiveTab,
@@ -246,6 +253,21 @@ class AppStore {
       }
     >
   >({});
+
+  // M3: Permissions, Questions, Inbox, Relays, ACP warm pool
+  openPermissions = $state<OpenPermission[]>([]);
+  savedPermRules = $state<string[]>([]);
+  openAsks = $state<OpenAsk[]>([]);
+  dismissedFallbackAsks = $state<Record<string, boolean>>({});
+  inboxMessages = $state<Record<string, { id: string; text: string; created: number }[]>>({});
+  relays = $state<RelayInfo[]>([]);
+  acpWarmIds = $state<string[]>([]);
+  choiceStyle = $state<ChoiceStyle>('1.');
+  askTimeoutMin = $state(30);
+  askMode = $state<'on' | 'off'>('on');
+  defaultEngine = $state<'acp' | 'p'>('acp');
+  relayNotify = $state<'prompt' | 'inbox' | 'off'>('prompt');
+  activeSessionEngine = $state<Record<string, 'acp' | 'p'>>({});
 
   // Tabs
   tabs = $state<WorkspaceTab[]>([]);
@@ -463,15 +485,22 @@ class AppStore {
       });
 
       await this.refreshSessions();
+      await this.refreshM3State();
       if (this.activeTab?.kind === 'session') {
         await this.loadSessionData(this.activeTab.id);
       }
 
-      // Periodic sessions refresh (30 s, paused when hidden)
+      // Periodic refresh: 15 s perm_attend heartbeat + relays, 30 s sessions list
+      let tickCount = 0;
       this.pollTimer = setInterval(() => {
+        tickCount += 1;
+        this.sendPermAttend();
         if (typeof document !== 'undefined' && document.hidden) return;
-        this.refreshSessions();
-      }, 30_000);
+        this.refreshRelays();
+        if (tickCount % 2 === 0) {
+          this.refreshSessions();
+        }
+      }, 15_000);
 
       this.ready = true;
       setTimeout(() => {
@@ -492,7 +521,16 @@ class AppStore {
         }
         break;
       case 'start': {
-        this.runningClassic += 1;
+        const eng = ev.engine === 'acp' ? 'acp' : 'p';
+        this.activeSessionEngine = { ...this.activeSessionEngine, [sid]: eng };
+        if (eng === 'acp') {
+          this.runningAcp += 1;
+          if (!this.acpWarmIds.includes(sid)) {
+            this.acpWarmIds = [...this.acpWarmIds, sid];
+          }
+        } else {
+          this.runningClassic += 1;
+        }
         this.tabs = this.tabs.map((t) =>
           t.id === sid ? { ...t, running: true, failed: false, cancelled: false } : t,
         );
@@ -538,7 +576,12 @@ class AppStore {
         break;
       }
       case 'end': {
-        this.runningClassic = Math.max(0, this.runningClassic - 1);
+        const eng = this.activeSessionEngine[sid] ?? 'p';
+        if (eng === 'acp') {
+          this.runningAcp = Math.max(0, this.runningAcp - 1);
+        } else {
+          this.runningClassic = Math.max(0, this.runningClassic - 1);
+        }
         const exitCode = Number(ev.exitCode ?? 0);
         const steered = Boolean(ev.steered);
         const cancelled = Boolean(ev.cancelled);
@@ -617,6 +660,100 @@ class AppStore {
       }
       case 'model-fallback': {
         this.showToast(`Model "${String(ev.model ?? '')}" is unavailable; using Auto.`, 'warn');
+        break;
+      }
+      case 'permission': {
+        const perm = ev as unknown as OpenPermission;
+        const exists = this.openPermissions.some(
+          (p) => p.id === perm.id && p.requestId === perm.requestId,
+        );
+        if (!exists) {
+          this.openPermissions = [...this.openPermissions, perm];
+        }
+        this.pendingPermissions = this.openPermissions.length;
+        this.tabs = this.tabs.map((t) => (t.id === perm.id ? { ...t, attention: true } : t));
+        this.showToast(`Permission needed: ${perm.command.slice(0, 80)}`, 'warn');
+        this.announce('Permission request waiting', true);
+        break;
+      }
+      case 'permission-gone': {
+        const reqId = String(ev.requestId ?? '');
+        this.openPermissions = this.openPermissions.filter(
+          (p) => !(p.id === sid && p.requestId === reqId),
+        );
+        this.pendingPermissions = this.openPermissions.length;
+        const rec = ev.record as { note?: string } | undefined;
+        if (rec?.note && sid) {
+          const conv = this.ensureConv(sid);
+          this.conversations = {
+            ...this.conversations,
+            [sid]: {
+              ...conv,
+              events: [
+                ...conv.events,
+                {
+                  id: `perm-note-${Date.now()}`,
+                  type: 'system.notification',
+                  timestamp: new Date().toISOString(),
+                  data: { content: rec.note },
+                },
+              ],
+            },
+          };
+        }
+        break;
+      }
+      case 'permission-rules': {
+        if (Array.isArray(ev.rules)) {
+          this.savedPermRules = ev.rules as string[];
+        }
+        break;
+      }
+      case 'ask': {
+        const ask = ev.ask as OpenAsk | undefined;
+        if (ask && !this.openAsks.some((a) => a.rid === ask.rid)) {
+          this.openAsks = [...this.openAsks, ask].sort((a, b) => a.created - b.created);
+          this.pendingQuestions = this.openAsks.length;
+          this.tabs = this.tabs.map((t) => (t.id === ask.sid ? { ...t, attention: true } : t));
+          this.showToast(`Antigravity asks: ${ask.question.split('\n')[0].slice(0, 90)}`, 'warn');
+          this.announce('Question waiting for your answer', true);
+        }
+        break;
+      }
+      case 'ask-gone': {
+        const rid = String(ev.rid ?? '');
+        this.openAsks = this.openAsks.filter((a) => a.rid !== rid);
+        this.pendingQuestions = this.openAsks.length;
+        break;
+      }
+      case 'acp-fallback': {
+        this.showToast(
+          `ACP failed to start (${String(ev.reason ?? 'error')}); running this turn on Stream engine.`,
+          'warn',
+        );
+        break;
+      }
+      case 'acp-restart': {
+        this.showToast(`Restarting warm ACP session: ${String(ev.why ?? '')}`, 'info');
+        break;
+      }
+      case 'session-info': {
+        const title = typeof ev.title === 'string' ? ev.title.trim() : '';
+        if (title && sid) {
+          this.tabs = this.tabs.map((t) =>
+            t.id === sid && (t.title === 'New session' || !this.sessionMeta[sid]?.name)
+              ? { ...t, title }
+              : t,
+          );
+        }
+        break;
+      }
+      case 'usage': {
+        const used = Number(ev.used ?? 0);
+        const size = Number(ev.size ?? 0);
+        if (size > 0 && sid === this.activeTabId) {
+          this.activeContextPct = Math.min(100, Math.round((used / size) * 100));
+        }
         break;
       }
       default:
@@ -790,6 +927,12 @@ class AppStore {
     const model = isDraft ? ds?.model ?? this.selectedModel : this.selectedModel;
     const effort = isDraft ? ds?.effort ?? this.selectedEffort : this.selectedEffort;
     const agent = isDraft ? ds?.agent ?? this.selectedAgent : this.selectedAgent;
+    const chosenEngine: 'acp' | 'p' =
+      policy === 'scoped'
+        ? 'acp'
+        : isDraft
+          ? (ds?.engine ?? this.defaultEngine)
+          : (this.sessionMeta[tabId]?.engine ?? this.defaultEngine);
     const displayName = isDraft
       ? (ds?.nameEdited && ds.name.trim() ? ds.name.trim() : promptBody.split('\n')[0].slice(0, 60))
       : tab.title;
@@ -808,6 +951,9 @@ class AppStore {
         name: displayName,
         effort,
         agent,
+        acp: chosenEngine === 'acp',
+        ask: this.askMode,
+        askTimeout: this.askTimeoutMin * 60,
         now: true,
         conversationId: isDraft ? undefined : this.sessionMeta[tabId]?.conversationId,
       });
@@ -865,10 +1011,11 @@ class AppStore {
           agent,
           cwd,
           name: displayName || 'Session',
-          engine: 'p',
+          engine: chosenEngine,
           sentAt: Date.now(),
         },
       };
+      this.dismissedFallbackAsks = { ...this.dismissedFallbackAsks, [realId]: false };
       this.scheduleSaveGlobal();
       this.scheduleSaveWorkspace();
     } catch (e) {
@@ -879,7 +1026,203 @@ class AppStore {
   }
 
   async stopTurn(id: string): Promise<void> {
+    // 03 §4.5: Every Stop entry point confirms first if sub-agents of the turn are running
+    const conv = this.conversations[id];
+    const runningSubs = conv
+      ? deriveSubagents(conv.events).filter((s) => s.status === 'running')
+      : [];
+    if (runningSubs.length > 0) {
+      this.modal = {
+        id: 'stop-with-subagents',
+        title: 'Stop running turn',
+        body: `${runningSubs.length} background ${runningSubs.length === 1 ? 'sub-agent is' : 'sub-agents are'} still running (${runningSubs.map((s) => s.name).join(', ')}). Stopping now cancels them and their unfinished work may be lost.`,
+        buttons: [
+          { id: 'stop', label: 'Stop anyway', danger: true, defaultFocus: true },
+          { id: 'cancel', label: 'Keep running' },
+        ],
+        onResult: async (btn) => {
+          this.modal = null;
+          if (btn === 'stop') {
+            await call('cancel_turn', { id }).catch(() => {});
+          }
+        },
+      };
+      return;
+    }
     await call('cancel_turn', { id }).catch(() => {});
+  }
+
+  // ---- M3: Permissions, Questions, Inbox, Relays & ACP Warm Pool ----
+
+  async refreshM3State(): Promise<void> {
+    const [perms, asks, rulesRes, acpSt] = await Promise.all([
+      call<OpenPermission[]>('perm_list').catch(() => []),
+      call<OpenAsk[]>('list_asks').catch(() => []),
+      call<{ saved?: string[] }>('perm_rules_list').catch(() => ({ saved: [] as string[] })),
+      call<{ hosts?: { sid: string }[] }>('acp_status').catch(() => ({ hosts: [] as { sid: string }[] })),
+    ]);
+    if (Array.isArray(perms)) {
+      this.openPermissions = perms;
+      this.pendingPermissions = perms.length;
+    }
+    if (Array.isArray(asks)) {
+      this.openAsks = asks;
+      this.pendingQuestions = asks.length;
+    }
+    if (Array.isArray(rulesRes?.saved)) {
+      this.savedPermRules = rulesRes.saved;
+    }
+    if (Array.isArray(acpSt?.hosts)) {
+      this.acpWarmIds = acpSt.hosts.map((h) => h.sid);
+    }
+    await this.refreshRelays();
+  }
+
+  sendPermAttend(): void {
+    const ids = this.tabs.filter((t) => t.kind === 'session').map((t) => t.id);
+    if (ids.length > 0) {
+      call('perm_attend', { ids }).catch(() => {});
+    }
+  }
+
+  getActivePermissions(sid: string): OpenPermission[] {
+    return this.openPermissions.filter((p) => p.id === sid);
+  }
+
+  getActiveAsk(sid: string): OpenAsk | null {
+    const real = this.openAsks.find((a) => a.sid === sid);
+    if (real) return real;
+    // PRM-12: Read-only fallback ```harness-question``` block when nothing runs
+    const tab = this.tabs.find((t) => t.id === sid);
+    if (tab?.running || this.dismissedFallbackAsks[sid]) return null;
+    const conv = this.conversations[sid];
+    if (!conv || conv.events.length === 0) return null;
+    const last = [...conv.events].reverse().find((e) => e.type === 'assistant.message');
+    if (!last) return null;
+    return parseReadOnlyFallbackQuestion(String(last.data?.content ?? ''), sid);
+  }
+
+  async answerPermission(
+    sid: string,
+    requestId: string,
+    choice: 'once' | 'session' | 'deny',
+    alwaysPrefix?: string,
+  ): Promise<void> {
+    try {
+      await call('answer_permission', {
+        id: sid,
+        requestId,
+        choice,
+        alwaysPrefix,
+      });
+    } catch (e) {
+      this.showToast(`Permission answer failed: ${String(e)}`, 'error');
+    }
+  }
+
+  async answerAsk(ask: OpenAsk, answer: string): Promise<void> {
+    if (ask.fallback) {
+      this.dismissedFallbackAsks = { ...this.dismissedFallbackAsks, [ask.sid]: true };
+      await this.sendFromComposer(ask.sid, answer, 'send');
+      return;
+    }
+    try {
+      await call('answer_ask', { rid: ask.rid, answer });
+      this.openAsks = this.openAsks.filter((a) => a.rid !== ask.rid);
+      this.pendingQuestions = this.openAsks.length;
+    } catch (e) {
+      this.showToast(`Could not send answer: ${String(e)}`, 'error');
+    }
+  }
+
+  async skipAsk(ask: OpenAsk): Promise<void> {
+    if (ask.fallback) {
+      this.dismissedFallbackAsks = { ...this.dismissedFallbackAsks, [ask.sid]: true };
+      return;
+    }
+    try {
+      await call('skip_ask', { rid: ask.rid, reason: 'skipped by the user' });
+      this.openAsks = this.openAsks.filter((a) => a.rid !== ask.rid);
+      this.pendingQuestions = this.openAsks.length;
+    } catch (e) {
+      this.showToast(`Could not skip question: ${String(e)}`, 'error');
+    }
+  }
+
+  async postToInbox(sid: string, mid: string, text: string, update = false): Promise<void> {
+    const res = await call<{ messages?: { id: string; text: string; created: number }[] }>(
+      'inbox_post',
+      { id: sid, mid, text, update },
+    ).catch(() => null);
+    if (res?.messages) {
+      this.inboxMessages = { ...this.inboxMessages, [sid]: res.messages };
+      this.showToast('Posted to agent inbox.', 'ok');
+    }
+  }
+
+  async refreshRelays(): Promise<void> {
+    const list = await call<RelayInfo[]>('relays_list').catch(() => []);
+    if (!Array.isArray(list)) return;
+    this.relays = list;
+    for (const r of list) {
+      if (r.notify && this.relayNotify !== 'off') {
+        const notice = `Relay ${r.name} ${r.state}: read ${r.statusFile ? `${r.statusFile} and ` : ''}its final answer (session ${r.relay}), then continue.`;
+        const parentTab = this.tabs.find((t) => t.id === r.sid);
+        if (parentTab?.running || this.relayNotify === 'inbox') {
+          const mid = `relay${r.relay.replace(/[^a-zA-Z0-9]/g, '').slice(0, 20)}${r.state[0]}`;
+          await this.postToInbox(r.sid, mid, notice, true);
+        } else {
+          await this.sendFromComposer(r.sid, notice, 'send');
+        }
+      }
+    }
+  }
+
+  async resumeRelay(relayId: string, cwd?: string): Promise<void> {
+    try {
+      await call('relay_resume', { relay: relayId, cwd });
+      this.showToast(`Resumed relay ${relayId.slice(0, 10)}…`, 'ok');
+      await this.refreshRelays();
+    } catch (e) {
+      this.showToast(`Could not resume relay: ${String(e)}`, 'error');
+    }
+  }
+
+  async dismissRelay(relayId: string): Promise<void> {
+    await call('relay_dismiss', { relay: relayId }).catch(() => {});
+    this.relays = this.relays.filter((r) => r.relay !== relayId);
+  }
+
+  cyclePolicy(): void {
+    const order: ('allow-all' | 'scoped' | 'read-only')[] = ['allow-all', 'scoped', 'read-only'];
+    const next = order[(order.indexOf(this.selectedPolicy) + 1) % order.length];
+    this.setSessionPolicy(next);
+  }
+
+  setSessionPolicy(next: 'allow-all' | 'scoped' | 'read-only'): void {
+    this.selectedPolicy = next;
+    const tab = this.activeTab;
+    if (tab?.kind === 'draft' && this.draftSettings[tab.id]) {
+      const ds = this.draftSettings[tab.id];
+      this.draftSettings = {
+        ...this.draftSettings,
+        [tab.id]: {
+          ...ds,
+          policy: next,
+          engine: next === 'scoped' ? 'acp' : ds.engine,
+        },
+      };
+    } else if (tab?.kind === 'session' && next === 'scoped') {
+      // PRM-03: Choosing Scoped on a Stream session moves it to ACP permanently
+      const prevMeta = this.sessionMeta[tab.id] ?? {};
+      this.sessionMeta = {
+        ...this.sessionMeta,
+        [tab.id]: { ...prevMeta, policy: 'scoped', engine: 'acp' },
+      };
+      this.scheduleSaveGlobal();
+    }
+    const lbl = next === 'allow-all' ? 'Allow all' : next === 'scoped' ? 'Scoped' : 'Read only';
+    this.showToast(`Permissions set to ${lbl}.`, 'info');
   }
 
   async retryLastPrompt(id: string): Promise<void> {
@@ -1260,7 +1603,7 @@ class AppStore {
         model: 'auto',
         effort: '',
         agent: '',
-        engine: 'acp',
+        engine: this.defaultEngine,
       },
     };
     const tab: WorkspaceTab = { id, kind: 'draft', title: 'New session', edited: false };
@@ -1340,6 +1683,11 @@ class AppStore {
       const next = this.tabs[Math.min(idx, this.tabs.length - 1)] ?? null;
       this.activeTabId = next ? next.id : null;
     }
+    if (removed.kind === 'session') {
+      // ENG-09: closing a session tab ends its warm ACP process (now or after turn)
+      call('acp_close', { id }).catch(() => {});
+      this.acpWarmIds = this.acpWarmIds.filter((w) => w !== id);
+    }
     this.scheduleSaveWorkspace();
   }
 
@@ -1348,6 +1696,9 @@ class AppStore {
     const [tab, ...rest] = this.closedTabs;
     this.closedTabs = rest;
     this.tabs = [...this.tabs, tab];
+    if (tab.kind === 'session') {
+      call('acp_keep', { id: tab.id }).catch(() => {});
+    }
     this.selectTab(tab.id);
     this.scheduleSaveWorkspace();
   }

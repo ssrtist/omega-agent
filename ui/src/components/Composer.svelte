@@ -1,8 +1,11 @@
 <script lang="ts">
   import { call, pickDialog } from '../lib/api.ts';
+  import { isDestructiveChoice, matchTypedChoice } from '../lib/permissions.ts';
   import { store } from '../lib/store.svelte.ts';
   import type { WorkspaceTab } from '../lib/tabs.ts';
   import Icon from './Icon.svelte';
+  import PermissionCard from './PermissionCard.svelte';
+  import QuestionCard from './QuestionCard.svelte';
 
   interface Props {
     tab: WorkspaceTab;
@@ -33,6 +36,8 @@
   let draft = $derived(store.draftSettings[tab.id]);
   let chips = $derived(store.composerChips[tab.id] ?? []);
   let queue = $derived(store.queues[tab.id]);
+  let pendingPerms = $derived(store.getActivePermissions(tab.id));
+  let activeAsk = $derived(store.getActiveAsk(tab.id));
   let isShellMode = $derived(text.trimStart().startsWith('!'));
   let isStarting = $derived(store.startingDraftId === tab.id);
 
@@ -45,6 +50,7 @@
   let primaryLabel = $derived.by(() => {
     if (isShellMode) return 'Run ▶';
     if (isStarting) return 'Starting…';
+    if (activeAsk && !ctrlHeld) return 'Answer ▶';
     if (tab.kind === 'draft') return 'Start ▶';
     if (tab.running && ctrlHeld) return 'Steer ⤳';
     if (tab.running) return 'Queue ▶';
@@ -66,14 +72,32 @@
     slashIdx = 0;
   }
 
-  async function submit(steer = false) {
+  async function submit(ctrlSend = false) {
     const val = text;
     if (!val.trim()) return;
     text = '';
     slashOpen = false;
     histIndex = -1;
     savedDraft = '';
-    await store.sendFromComposer(tab.id, val, steer ? 'steer' : 'send');
+    // ASK-05..07: When a question is open, Enter answers it (Ctrl+Enter sends a normal prompt)
+    if (activeAsk && !ctrlSend && !val.trimStart().startsWith('!')) {
+      const idx = matchTypedChoice(val, activeAsk.choices.length, store.choiceStyle);
+      if (idx !== null) {
+        const picked = activeAsk.choices[idx];
+        if (isDestructiveChoice(picked)) {
+          store.showToast('Click destructive choices directly to confirm.', 'warn');
+          text = val;
+          return;
+        }
+        await store.answerAsk(activeAsk, picked);
+        focusBox();
+        return;
+      }
+      await store.answerAsk(activeAsk, val.trim());
+      focusBox();
+      return;
+    }
+    await store.sendFromComposer(tab.id, val, ctrlSend && tab.running ? 'steer' : 'send');
     focusBox();
   }
 
@@ -369,6 +393,24 @@
   </div>
 {/if}
 
+<!-- M3: Permission & Question cards above composer (PRM-04, ASK-04) -->
+{#each pendingPerms as perm (`${perm.id}|${perm.requestId}`)}
+  <PermissionCard
+    {perm}
+    hasQuestion={Boolean(activeAsk)}
+    onAnswer={(choice, prefix) => store.answerPermission(perm.id, perm.requestId, choice, prefix)}
+  />
+{/each}
+
+{#if activeAsk}
+  <QuestionCard
+    ask={activeAsk}
+    choiceStyle={store.choiceStyle}
+    onAnswer={(ans) => store.answerAsk(activeAsk, ans)}
+    onSkip={() => store.skipAsk(activeAsk)}
+  />
+{/if}
+
 <div
   class="composer"
   class:drop-active={dragOver}
@@ -397,6 +439,26 @@
       {dragShift
         ? 'Drop to insert as text (files: an @path at the caret)'
         : 'Drop to attach as a chip · hold Shift to insert as text (files: an @path)'}
+      {#if store.uiMode === 'power'}
+        <div class="draft-row">
+          <span class="dr-lbl">Engine</span>
+          <select
+            class="dr-select"
+            aria-label="Session engine"
+            value={draft.engine}
+            onchange={(e) => {
+              const val = (e.target as HTMLSelectElement).value as 'acp' | 'p';
+              store.draftSettings = {
+                ...store.draftSettings,
+                [tab.id]: { ...draft, engine: val },
+              };
+            }}
+          >
+            <option value="acp">⚡ ACP (warm, interactive)</option>
+            <option value="p">◷ Stream (one-shot -p)</option>
+          </select>
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -442,6 +504,26 @@
           }}
         />
       </div>
+      {#if store.uiMode === 'power'}
+        <div class="draft-row">
+          <span class="dr-lbl">Engine</span>
+          <select
+            class="dr-select"
+            aria-label="Session engine"
+            value={draft.engine}
+            onchange={(e) => {
+              const val = (e.target as HTMLSelectElement).value as 'acp' | 'p';
+              store.draftSettings = {
+                ...store.draftSettings,
+                [tab.id]: { ...draft, engine: val },
+              };
+            }}
+          >
+            <option value="acp">⚡ ACP (warm, interactive)</option>
+            <option value="p">◷ Stream (one-shot -p)</option>
+          </select>
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -480,6 +562,26 @@
           </button>
         </span>
       {/each}
+      {#if store.uiMode === 'power'}
+        <div class="draft-row">
+          <span class="dr-lbl">Engine</span>
+          <select
+            class="dr-select"
+            aria-label="Session engine"
+            value={draft.engine}
+            onchange={(e) => {
+              const val = (e.target as HTMLSelectElement).value as 'acp' | 'p';
+              store.draftSettings = {
+                ...store.draftSettings,
+                [tab.id]: { ...draft, engine: val },
+              };
+            }}
+          >
+            <option value="acp">⚡ ACP (warm, interactive)</option>
+            <option value="p">◷ Stream (one-shot -p)</option>
+          </select>
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -499,6 +601,26 @@
           <span class="slash-desc">{sc.desc}</span>
         </button>
       {/each}
+      {#if store.uiMode === 'power'}
+        <div class="draft-row">
+          <span class="dr-lbl">Engine</span>
+          <select
+            class="dr-select"
+            aria-label="Session engine"
+            value={draft.engine}
+            onchange={(e) => {
+              const val = (e.target as HTMLSelectElement).value as 'acp' | 'p';
+              store.draftSettings = {
+                ...store.draftSettings,
+                [tab.id]: { ...draft, engine: val },
+              };
+            }}
+          >
+            <option value="acp">⚡ ACP (warm, interactive)</option>
+            <option value="p">◷ Stream (one-shot -p)</option>
+          </select>
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -512,9 +634,11 @@
       rows="3"
       style={store.composerH > 0 ? `height:${store.composerH}px` : undefined}
       aria-label="Message to Antigravity"
-      placeholder={tab.kind === 'draft'
-        ? 'First prompt for the new session…'
-        : 'Message Antigravity…'}
+      placeholder={activeAsk
+        ? 'Answer the question (Enter answers · Ctrl+Enter sends a normal prompt)…'
+        : tab.kind === 'draft'
+          ? 'First prompt for the new session…'
+          : 'Message Antigravity…'}
       title="Enter sends · Shift+Enter new line · / commands · ! PowerShell"
       oninput={onInput}
       onkeydown={onKeyDown}
@@ -531,10 +655,7 @@
         value={tab.kind === 'draft' && draft ? draft.policy : store.selectedPolicy}
         onchange={(e) => {
           const val = (e.target as HTMLSelectElement).value as 'read-only' | 'scoped' | 'allow-all';
-          store.selectedPolicy = val;
-          if (tab.kind === 'draft' && draft) {
-            store.draftSettings = { ...store.draftSettings, [tab.id]: { ...draft, policy: val } };
-          }
+          store.setSessionPolicy(val);
           focusBox();
         }}
       >
@@ -742,6 +863,15 @@
   .dr-input.suggested {
     font-style: italic;
     color: var(--dim);
+  }
+  .dr-select {
+    height: 26px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 12px;
   }
   .dr-btn {
     display: inline-flex;

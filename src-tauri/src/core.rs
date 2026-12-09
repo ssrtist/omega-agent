@@ -1,3 +1,5 @@
+use crate::acp::{AcpPool, AcpTurnParams};
+use crate::ask::AskManager;
 use crate::config::{
     apply_set_config, atomic_write_json, default_workspace_root, expand_tilde, load_config_at,
     load_global_at, load_workspace_at, save_global_at, save_workspace_at,
@@ -5,7 +7,9 @@ use crate::config::{
 use crate::engine::agy::{AgyBackend, PrintTurnArgs};
 use crate::engine::{EngineBackend, EngineResolveInfo};
 use crate::models::{effective_model, get_or_refresh_models, is_valid_agent_name, models_to_json};
+use crate::permask::PermBroker;
 use crate::sessions;
+use crate::shellperm;
 use crate::shellrun::{kill_tree, valid_shell_key};
 use crate::workspace::{ensure_item_folder, load_mru, now_epoch_ms, workspace_name};
 use base64::engine::general_purpose::STANDARD as B64;
@@ -78,6 +82,7 @@ pub struct RunningTurn {
     pub steered: bool,
     pub cancelled_by_user: bool,
     pub conversation_id: Option<String>,
+    pub engine: String, // "p" | "acp"
 }
 
 #[derive(Default)]
@@ -102,6 +107,9 @@ pub struct Core {
     pub engine: Arc<dyn EngineBackend>,
     pub engine_info: EngineResolveInfo,
     pub emit: EmitFn,
+    pub permask: PermBroker,
+    pub ask_mgr: AskManager,
+    pub acp_pool: AcpPool,
     pub inner: Mutex<Inner>,
 }
 
@@ -120,6 +128,8 @@ impl Core {
         let _ = fs::create_dir_all(sh_home.join("cache").join("work"));
         let _ = fs::create_dir_all(sh_home.join("logs"));
         let _ = fs::create_dir_all(sh_home.join("shell"));
+        let _ = fs::create_dir_all(sh_home.join("permissions"));
+        let _ = fs::create_dir_all(sh_home.join("acp"));
         let asks_dir = workspace.join(".simple-harness").join("asks");
         let _ = fs::create_dir_all(&asks_dir);
         let _ = fs::remove_file(asks_dir.join("closed"));
@@ -128,6 +138,34 @@ impl Core {
         prune_older_than(&sh_home.join("logs"), Duration::from_secs(14 * 86_400));
         prune_connector_temps(&sh_home.join("connectors"), Duration::from_secs(15 * 60));
 
+        let saved_perm_rules: Vec<String> = config
+            .get("permissionRules")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let perm_timeout_min = config
+            .get("permissionTimeoutMin")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(2);
+        let permask = PermBroker::new(
+            sh_home.clone(),
+            saved_perm_rules,
+            perm_timeout_min,
+            Arc::clone(&emit),
+        );
+        let ask_mgr = AskManager::new(asks_dir, sh_home.clone(), Arc::clone(&emit));
+        let acp_pool = AcpPool::new(
+            sh_home.clone(),
+            8,
+            permask.clone(),
+            ask_mgr.clone(),
+            Arc::clone(&emit),
+        );
+
         Self {
             sh_home,
             workspace,
@@ -135,6 +173,9 @@ impl Core {
             engine,
             engine_info,
             emit,
+            permask,
+            ask_mgr,
+            acp_pool,
             inner: Mutex::new(Inner {
                 acp_cap: 8,
                 ..Inner::default()
@@ -161,6 +202,9 @@ impl Core {
         if let Ok(mut g) = self.inner.lock() {
             g.closing = true;
         }
+        self.acp_pool.shutdown_all();
+        self.ask_mgr.stop();
+        self.permask.stop();
     }
 
     fn queue_snapshot_locked(g: &Inner, id: &str) -> Value {
@@ -250,6 +294,8 @@ impl Core {
                     }
                 }
 
+                // ENG-04 routing: Scoped always runs on ACP; ACP sessions run on ACP unless unattended.
+                let use_acp = req.policy == "scoped" || (req.acp && req.ask != "unattended");
                 g.running.insert(
                     sid.clone(),
                     RunningTurn {
@@ -257,6 +303,7 @@ impl Core {
                         steered: false,
                         cancelled_by_user: false,
                         conversation_id: req.conversation_id.clone(),
+                        engine: if use_acp { "acp".into() } else { "p".into() },
                     },
                 );
                 emit_after.push(json!({
@@ -273,10 +320,141 @@ impl Core {
         }
 
         for (sid, req) in to_start {
+            let use_acp = req.policy == "scoped" || (req.acp && req.ask != "unattended");
             let core_arc = Arc::clone(self);
             std::thread::spawn(move || {
-                core_arc.run_turn_agy_p(sid, req);
+                if use_acp {
+                    core_arc.run_turn_acp(sid, req);
+                } else {
+                    // ENG-01: Classic turn ends any warm ACP host first (never two writers)
+                    core_arc.acp_pool.remove_and_shutdown(&sid);
+                    core_arc.run_turn_agy_p(sid, req);
+                }
             });
+        }
+    }
+
+    fn run_turn_acp(self: Arc<Self>, sid: String, req: TurnReq) {
+        let exe = self.engine_info.path.clone();
+        let policy_flags = self.policy_flags(&req.policy);
+        let models_cache =
+            get_or_refresh_models(&self.sh_home, &self.config, self.engine.as_ref(), false);
+        let (eff_model, fell_back) = effective_model(Some(&req.model), req.is_new, &models_cache);
+        if fell_back {
+            self.emit_event(json!({
+                "kind": "model-fallback",
+                "model": req.model,
+                "where": "turn",
+                "id": sid
+            }));
+        }
+
+        let cwd = if !req.cwd.is_empty() && Path::new(&req.cwd).is_dir() {
+            PathBuf::from(&req.cwd)
+        } else if self.workspace.is_dir() {
+            self.workspace.clone()
+        } else {
+            crate::config::user_home()
+        };
+
+        let acp_params = AcpTurnParams {
+            sid: sid.clone(),
+            conversation_id: req.conversation_id.clone(),
+            prompt: req.prompt.clone(),
+            cwd,
+            policy: req.policy.clone(),
+            policy_flags,
+            model: eff_model.unwrap_or_else(|| "auto".to_string()),
+            effort: req.effort.clone(),
+            agent: if is_valid_agent_name(&req.agent) {
+                req.agent.clone()
+            } else {
+                String::new()
+            },
+            ask_mode: req.ask.clone(),
+            ask_timeout_s: req.ask_timeout.max(5),
+            unattended: req.ask == "unattended",
+            engine_rule: req.engine,
+            standing_hash: String::new(),
+            system_prompt_append: None,
+        };
+
+        let host = match self.acp_pool.acquire(&exe, &acp_params) {
+            Ok(h) => h,
+            Err(reason) => {
+                // ENG-07: ACP start failure -> warn and fall back to agy -p; session stays ACP
+                self.emit_event(json!({
+                    "kind": "acp-fallback",
+                    "id": sid,
+                    "reason": reason
+                }));
+                if let Ok(mut g) = self.inner.lock() {
+                    if let Some(rt) = g.running.get_mut(&sid) {
+                        rt.engine = "p".into();
+                    }
+                }
+                self.run_turn_agy_p(sid, req);
+                return;
+            }
+        };
+
+        if let Ok(mut g) = self.inner.lock() {
+            if let Some(rt) = g.running.get_mut(&sid) {
+                rt.pid = host.pid;
+                if let Some(cid) = host.conversation_id() {
+                    rt.conversation_id = Some(cid.clone());
+                    g.session_conv_ids.insert(sid.clone(), cid);
+                }
+            }
+        }
+
+        self.emit_event(json!({
+            "kind": "start",
+            "id": sid,
+            "engine": "acp",
+            "pid": host.pid,
+            "cwd": acp_params.cwd.to_string_lossy().to_string()
+        }));
+
+        match host.run_prompt(&acp_params) {
+            Ok(res) => {
+                if let Ok(mut g) = self.inner.lock() {
+                    g.session_conv_ids
+                        .insert(sid.clone(), res.conversation_id.clone());
+                }
+                if !res.final_text.is_empty() {
+                    self.emit_event(json!({
+                        "kind": "stream",
+                        "id": sid,
+                        "conversationId": res.conversation_id,
+                        "events": [{
+                            "id": format!("acp-final-{}", now_epoch_ms()),
+                            "type": "assistant.message",
+                            "timestamp": format!("{}", now_epoch_ms() / 1000),
+                            "data": {
+                                "content": res.final_text,
+                                "model": acp_params.model
+                            }
+                        }]
+                    }));
+                }
+                if host.should_close_after() {
+                    self.acp_pool.remove_and_shutdown(&sid);
+                }
+                self.finish_turn(
+                    &sid,
+                    0,
+                    res.usage,
+                    String::new(),
+                    Some(res.conversation_id),
+                );
+            }
+            Err(err) => {
+                if !host.is_alive() || host.should_close_after() {
+                    self.acp_pool.remove_and_shutdown(&sid);
+                }
+                self.finish_turn(&sid, 1, None, err, host.conversation_id());
+            }
         }
     }
 
@@ -497,6 +675,16 @@ impl Core {
             let q = Self::queue_snapshot_locked(&g, sid);
             (steered, cancelled, q)
         };
+
+        // ENG-18: withdraw open questions when turn finishes
+        self.ask_mgr.finish_turn(
+            sid,
+            if cancelled_by_user {
+                "the turn was stopped"
+            } else {
+                "the turn ended"
+            },
+        );
 
         self.emit_event(json!({
             "kind": "end",
@@ -757,6 +945,9 @@ impl Core {
                 if asks_closed {
                     let marker = self.workspace.join(".simple-harness").join("asks").join("closed");
                     let _ = fs::write(&marker, b"1");
+                    self.ask_mgr.skip_all(
+                        "Simple Harness was closed, so nobody can answer; the turn keeps running",
+                    );
                 }
                 Ok(json!({ "closing": on, "asksClosed": asks_closed }))
             }
@@ -942,19 +1133,28 @@ impl Core {
                     .get("id")
                     .and_then(|v| v.as_str())
                     .ok_or("missing session id")?;
-                let pid = {
+                let info = {
                     let mut g = self.inner.lock().map_err(|_| "lock poisoned")?;
                     if let Some(rt) = g.running.get_mut(id) {
                         rt.cancelled_by_user = true;
-                        Some(rt.pid)
+                        Some((rt.pid, rt.engine.clone()))
                     } else {
                         None
                     }
                 };
-                if let Some(p) = pid.filter(|&p| p > 0) {
-                    kill_tree(p);
+                self.ask_mgr.finish_turn(id, "the turn was stopped");
+                if let Some((pid, eng)) = info {
+                    if eng == "acp" {
+                        if let Some(host) = self.acp_pool.get(id) {
+                            host.cancel();
+                        }
+                    } else if pid > 0 {
+                        kill_tree(pid);
+                    }
+                    Ok(json!({ "cancelled": true }))
+                } else {
+                    Ok(json!({ "cancelled": false }))
                 }
-                Ok(json!({ "cancelled": pid.is_some() }))
             }
             "steer_turn" => {
                 let id = args
@@ -967,6 +1167,20 @@ impl Core {
                     .ok_or("missing steer text")?;
                 let step = args.get("step").and_then(|v| v.as_u64()).unwrap_or(1);
                 let recover = args.get("recover").and_then(|v| v.as_str()).unwrap_or("");
+
+                // If running on warm ACP host, steer natively via second session/prompt (`03 §4.5`)
+                let is_acp_running = self
+                    .inner
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.running.get(id).map(|r| r.engine == "acp"))
+                    .unwrap_or(false);
+                if is_acp_running {
+                    if let Some(host) = self.acp_pool.get(id) {
+                        host.steer(text)?;
+                        return Ok(json!({ "sent": true, "engine": "acp" }));
+                    }
+                }
 
                 let mut steer_prompt = format!(
                     "Correction to my previous request (the turn was stopped after step {step}): {text}. Continue from where you were."
@@ -1226,20 +1440,183 @@ impl Core {
                     .get("cap")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(8)
-                    .clamp(1, 64) as u32;
+                    .clamp(1, 64) as usize;
+                let set = self.acp_pool.set_cap(cap);
                 if let Ok(mut g) = self.inner.lock() {
-                    g.acp_cap = cap;
+                    g.acp_cap = set as u32;
                 }
-                Ok(json!({ "cap": cap }))
+                Ok(json!({ "cap": set }))
             }
             "acp_status" => {
-                let g = self.inner.lock().map_err(|_| "lock poisoned")?;
-                Ok(json!({
-                    "cap": g.acp_cap,
-                    "hosts": [],
-                    "runningTurns": g.running.len(),
-                    "acpTurns": 0
-                }))
+                let mut st = self.acp_pool.status();
+                let running_turns = self.inner.lock().map(|g| g.running.len()).unwrap_or(0);
+                st["runningTurns"] = json!(running_turns);
+                Ok(st)
+            }
+            "acp_close" => {
+                let id = args
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing session id")?;
+                self.acp_pool.close_tab(id);
+                Ok(json!({ "ok": true }))
+            }
+            "acp_keep" => {
+                let id = args
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing session id")?;
+                self.acp_pool.keep_tab(id);
+                Ok(json!({ "ok": true }))
+            }
+            "acp_end_all" => {
+                let ended = self.acp_pool.end_all_idle();
+                Ok(json!({ "ended": ended }))
+            }
+            "acp_handshake" => crate::acp::handshake(&self.engine_info.path),
+            // ---- Permissions broker (M3: PRM-04..09) ----
+            "perm_list" => Ok(json!(self.permask.list_open())),
+            "perm_attend" => {
+                let ids: Vec<String> = args
+                    .get("ids")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.permask.attend(&ids);
+                Ok(json!({ "ok": true }))
+            }
+            "answer_permission" => {
+                let id = args
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing session id")?;
+                let request_id = args
+                    .get("requestId")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing requestId")?;
+                let choice = args
+                    .get("choice")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing choice")?;
+                let always_prefix = args.get("alwaysPrefix").and_then(|v| v.as_str());
+                let scoped_flags = self.policy_flags("scoped");
+                let split = shellperm::acp_args(&scoped_flags, &[], true);
+                let rec = self.permask.answer(
+                    id,
+                    request_id,
+                    choice,
+                    always_prefix,
+                    &split.rules.deny,
+                )?;
+                Ok(serde_json::to_value(rec).unwrap_or(json!({ "ok": true })))
+            }
+            "perm_rules_list" => Ok(json!({
+                "readOnly": shellperm::CLASSIC_READ_ONLY,
+                "saved": self.permask.saved_rules(),
+                "alwaysDenied": ["git push"]
+            })),
+            "perm_rule_remove" => {
+                let prefix = args
+                    .get("prefix")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing prefix")?;
+                let rules = self.permask.remove_saved_rule(prefix)?;
+                Ok(json!({ "rules": rules }))
+            }
+            "perm_recent" => Ok(json!(self.permask.recent_timeouts())),
+            "perm_timeout_set" => {
+                let mins = args.get("minutes").and_then(|v| v.as_u64()).unwrap_or(2);
+                self.permask.set_timeout_min(mins);
+                Ok(json!({ "minutes": mins.clamp(1, 60) }))
+            }
+            // ---- Questions / Inbox / Relays (M3: ASK-*, INB-*, RLY-*) ----
+            "list_asks" => {
+                let sid = args.get("id").and_then(|v| v.as_str());
+                Ok(json!(self.ask_mgr.list_asks(sid)))
+            }
+            "answer_ask" => {
+                let rid = args
+                    .get("rid")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing rid")?;
+                let answer = args.get("answer").and_then(|v| v.as_str()).unwrap_or("");
+                self.ask_mgr.answer_ask(rid, answer)?;
+                Ok(json!({ "ok": true }))
+            }
+            "skip_ask" => {
+                let rid = args
+                    .get("rid")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing rid")?;
+                let reason = args
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("skipped by the user");
+                self.ask_mgr.skip_ask(rid, reason)?;
+                Ok(json!({ "ok": true }))
+            }
+            "inbox_post" => {
+                let id = args
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing session id")?;
+                let mid = args
+                    .get("mid")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing mid")?;
+                let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let update = args.get("update").and_then(|v| v.as_bool()).unwrap_or(false);
+                let msgs = self.ask_mgr.inbox_post(id, mid, text, update)?;
+                Ok(json!({ "messages": msgs }))
+            }
+            "inbox_list" => {
+                let id = args
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing session id")?;
+                Ok(json!({ "messages": self.ask_mgr.inbox_list(id) }))
+            }
+            "inbox_withdraw" => {
+                let id = args
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing session id")?;
+                let mid = args
+                    .get("mid")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing mid")?;
+                let withdrawn = self.ask_mgr.inbox_withdraw(id, mid)?;
+                Ok(json!({ "withdrawn": withdrawn, "alreadyTaken": !withdrawn }))
+            }
+            "relays_list" => {
+                let sid = args.get("sid").and_then(|v| v.as_str());
+                Ok(json!(self.ask_mgr.relays_list(sid)))
+            }
+            "relay_dismiss" => {
+                let relay = args
+                    .get("relay")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing relay id")?;
+                self.ask_mgr.relay_dismiss(relay)?;
+                Ok(json!({ "ok": true }))
+            }
+            "relay_lineage" => Ok(self.ask_mgr.relay_lineage()),
+            "relay_resume" => {
+                let relay = args
+                    .get("relay")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing relay id")?;
+                let cwd = args
+                    .get("cwd")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty() && Path::new(s).is_dir())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| self.workspace.clone());
+                self.ask_mgr.relay_resume(&self.engine_info.path, relay, &cwd)
             }
             "context_policy" => {
                 if let Some(pol) = args.get("policy") {
@@ -1250,8 +1627,6 @@ impl Core {
                 Ok(json!({ "ok": true }))
             }
             "context_usage" => Ok(json!({})),
-            "list_asks" => Ok(json!([])),
-            "perm_list" => Ok(json!([])),
             "models_list" => {
                 let cache =
                     get_or_refresh_models(&self.sh_home, &self.config, self.engine.as_ref(), false);
