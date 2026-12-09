@@ -1697,6 +1697,59 @@ impl Core {
                 atomic_write_json(&p, &json!({ "dismissedVersion": ver }))?;
                 Ok(json!({ "dismissedVersion": ver }))
             }
+            // ---- Right Pane Viewers, Artifacts & Downloads (M5: FVW-*, RPN-*, LNK-*) ----
+            "preview_file" => {
+                let path = args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing path")?;
+                Ok(crate::preview::preview_file(path))
+            }
+            "list_folder" => {
+                let path = args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing path")?;
+                let show_hidden = args
+                    .get("showHidden")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                Ok(crate::preview::list_folder(path, show_hidden))
+            }
+            "list_brain_artifacts" => {
+                let cid = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                Ok(json!(crate::preview::list_brain_artifacts(cid)))
+            }
+            "repo_summary" => {
+                let path = args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing path")?;
+                Ok(crate::preview::repo_summary(path))
+            }
+            "download_artifact" => {
+                let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("text");
+                let value = args.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("artifact");
+                let to = args.get("to").and_then(|v| v.as_str()).map(PathBuf::from);
+                crate::preview::download_artifact(kind, value, name, to.as_deref())
+            }
+            "reveal_in_explorer" => {
+                let path = args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing path")?;
+                crate::preview::reveal_in_explorer(path)?;
+                Ok(json!({ "ok": true }))
+            }
+            "open_external" => {
+                let target = args
+                    .get("target")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing target")?;
+                crate::preview::open_external(target)?;
+                Ok(json!({ "ok": true }))
+            }
             "models_list" => {
                 let cache =
                     get_or_refresh_models(&self.sh_home, &self.config, self.engine.as_ref(), false);

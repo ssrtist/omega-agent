@@ -110,11 +110,22 @@
   });
 
   function onBodyClick(e: MouseEvent) {
-    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-copy-code="1"]');
-    if (!btn) return;
-    const code = btn.closest('.code-wrap')?.querySelector('pre code')?.textContent ?? '';
-    navigator.clipboard?.writeText(code).catch(() => {});
-    store.showToast('Code copied.', 'ok');
+    const target = e.target as HTMLElement | null;
+    const btn = target?.closest<HTMLButtonElement>('[data-copy-code="1"]');
+    if (btn) {
+      const code = btn.closest('.code-wrap')?.querySelector('pre code')?.textContent ?? '';
+      navigator.clipboard?.writeText(code).catch(() => {});
+      store.showToast('Code copied.', 'ok');
+      return;
+    }
+    // LNK-01..05: Intercept every anchor click in conversation Markdown (never navigate app window)
+    const link = target?.closest<HTMLAnchorElement>('a[href]');
+    if (link) {
+      e.preventDefault();
+      const href = link.getAttribute('href') ?? '';
+      const label = link.textContent?.trim() || undefined;
+      store.openLink(href, label, meta?.cwd || store.workspace);
+    }
   }
 
   function copyText(text: string) {

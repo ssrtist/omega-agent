@@ -1,0 +1,68 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  GUIDE_SECTIONS,
+  classifyLink,
+  extractTurnArtifacts,
+  isProgramOrScriptPath,
+} from '../src/lib/artifacts.ts';
+
+test('LNK-01..05: classifyLink routes http(s), file:///, Windows paths, relative paths, item:, session:, and external schemes', () => {
+  assert.deepEqual(classifyLink('https://example.com/docs'), {
+    kind: 'url',
+    target: 'https://example.com/docs',
+  });
+  assert.deepEqual(classifyLink('file:///C:/work/notes.md'), {
+    kind: 'file',
+    target: 'C:\\work\\notes.md',
+  });
+  assert.deepEqual(classifyLink('docs/spec.md', 'C:\\repo'), {
+    kind: 'file',
+    target: 'C:\\repo\\docs\\spec.md',
+  });
+  assert.deepEqual(classifyLink('item:tickets/T-42'), {
+    kind: 'item',
+    target: 'item:tickets/T-42',
+    typeId: 'tickets',
+    itemId: 'T-42',
+  });
+  assert.deepEqual(classifyLink('session:abc-123'), {
+    kind: 'session',
+    target: 'abc-123',
+  });
+  assert.deepEqual(classifyLink('mailto:someone@example.com'), {
+    kind: 'external',
+    target: 'mailto:someone@example.com',
+  });
+});
+
+test('RPN-04 / LNK-03: extractTurnArtifacts extracts file paths, URLs, and item citations without trailing punctuation', () => {
+  const arts = extractTurnArtifacts(
+    [
+      {
+        id: '1',
+        type: 'assistant.message',
+        data: {
+          content:
+            'Updated C:\\work\\src\\main.rs. See https://example.org/guide, and [Bug 7](item:bugs/7).',
+        },
+      },
+    ],
+    'Turn 1',
+  );
+  assert.equal(arts.length, 3);
+  assert.equal(arts[0].kind, 'item');
+  assert.equal(arts[0].value, 'item:bugs/7');
+  assert.equal(arts[1].kind, 'url');
+  assert.equal(arts[1].value, 'https://example.org/guide');
+  assert.equal(arts[2].kind, 'file');
+  assert.equal(arts[2].value, 'C:\\work\\src\\main.rs');
+});
+
+test('FVW-01..02 / RPN-08: program/script detection and 5-part Help Guide with Glossary', () => {
+  assert.equal(isProgramOrScriptPath('C:\\tools\\app.exe'), true);
+  assert.equal(isProgramOrScriptPath('deploy.ps1'), true);
+  assert.equal(isProgramOrScriptPath('notes.md'), false);
+  assert.equal(GUIDE_SECTIONS.length, 5);
+  assert.ok(GUIDE_SECTIONS[3].body.includes('Glossary:'));
+});

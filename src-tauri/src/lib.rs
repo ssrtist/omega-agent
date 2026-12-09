@@ -4,10 +4,12 @@ pub mod acp;
 pub mod ask;
 pub mod config;
 pub mod core;
+pub mod embed;
 pub mod engine;
 pub mod models;
 pub mod notify;
 pub mod permask;
+pub mod preview;
 pub mod quota;
 pub mod sessions;
 pub mod shellperm;
@@ -124,11 +126,8 @@ async fn call(
 
 /// Async per 03 §12 #16 (webview-creating commands must be async).
 #[tauri::command]
-async fn embed(action: String, _args: Option<Value>) -> Result<Value, String> {
-    match action.as_str() {
-        "hide" | "bounds" => Ok(json!({ "ok": true })),
-        _ => Err(format!("embed action '{action}' will be implemented in Milestone 5")),
-    }
+async fn embed(app: AppHandle, action: String, args: Option<Value>) -> Result<Value, String> {
+    embed::handle_embed(&app, &action, &args.unwrap_or_else(|| json!({})))
 }
 
 #[tauri::command]

@@ -28,6 +28,11 @@ import {
   type LayoutPreset,
 } from './layout.ts';
 import {
+  classifyLink,
+  extractTurnArtifacts,
+  type ArtifactEntry,
+} from './artifacts.ts';
+import {
   buildAttentionRows,
   STALL_ATTENTION_MS,
   type AttentionRow,
@@ -302,6 +307,11 @@ class AppStore {
   whatsNewOpen = $state(false);
   upgradedFromVersion = $state('');
   handoffSourceId = $state<string | null>(null);
+
+  // M5: Right pane artifacts & viewer routing
+  artifactList = $state<ArtifactEntry[]>([]);
+  activeArtifact = $state<ArtifactEntry | null>(null);
+  keepArtifactOpen = $state(false);
 
   // Tabs
   tabs = $state<WorkspaceTab[]>([]);
@@ -719,6 +729,7 @@ class AppStore {
           );
         }
         this.refreshContextUsage([sid]);
+        this.syncTurnArtifacts(sid);
         this.refreshSessions();
         break;
       }
@@ -837,6 +848,11 @@ class AppStore {
         if (size > 0 && sid === this.activeTabId) {
           this.activeContextPct = Math.min(100, Math.round((used / size) * 100));
         }
+        break;
+      }
+      case 'embed-blocked': {
+        const url = String(ev.url ?? '');
+        if (url) this.confirmExternalLink(url);
         break;
       }
       default:
@@ -1461,6 +1477,136 @@ class AppStore {
     if (dontShowAgain) {
       this.hintsEnabled = false;
       this.scheduleSaveGlobal();
+    }
+  }
+
+  // ---- M5: Right Pane Artifacts, Viewers & Link Interception (RPN-01..08, LNK-01..05) ----
+
+  selectArtifact(art: ArtifactEntry): void {
+    this.activeArtifact = art;
+    this.rightTab = 'artifacts';
+    this.artifactsUnseen = false;
+    if (this.rightCollapsed) {
+      this.rightCollapsed = false;
+      this.afterPaneChange();
+    }
+  }
+
+  openArtifact(art: Omit<ArtifactEntry, 'id'>): void {
+    const existing = this.artifactList.find((a) => a.kind === art.kind && a.value === art.value);
+    const entry: ArtifactEntry = existing ?? { ...art, id: `art-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` };
+    if (!existing) {
+      this.artifactList = [entry, ...this.artifactList].slice(0, 30);
+    }
+    this.selectArtifact(entry);
+  }
+
+  async syncTurnArtifacts(sid: string): Promise<void> {
+    const conv = this.conversations[sid];
+    const label = this.tabs.find((t) => t.id === sid)?.title ?? 'Session';
+    const fromChat = conv ? extractTurnArtifacts(conv.events, label) : [];
+    const cid = this.sessionMeta[sid]?.conversationId || sid;
+    const fromBrainRaw = await call<{ kind: string; label: string; value: string; origin: string }[]>(
+      'list_brain_artifacts',
+      { id: cid },
+    ).catch(() => []);
+    const fromBrain: ArtifactEntry[] = Array.isArray(fromBrainRaw)
+      ? fromBrainRaw.map((b, i) => ({
+          id: `brain-${cid.slice(0, 8)}-${i}`,
+          kind: 'file',
+          label: b.label,
+          value: b.value,
+          origin: b.origin || 'Antigravity artifact',
+        }))
+      : [];
+    const merged: ArtifactEntry[] = [];
+    const seen = new Set<string>();
+    for (const item of [...fromBrain, ...fromChat]) {
+      if (seen.has(item.value)) continue;
+      seen.add(item.value);
+      merged.push(item);
+    }
+    if (merged.length > 0) {
+      this.artifactList = merged;
+      if (!this.keepArtifactOpen && (!this.activeArtifact || this.rightTab !== 'artifacts')) {
+        this.activeArtifact = merged[0];
+        if (this.rightCollapsed || this.rightTab !== 'artifacts') {
+          this.artifactsUnseen = true;
+        }
+      }
+    }
+  }
+
+  openLink(href: string, label?: string, cwd?: string): void {
+    const cls = classifyLink(href, cwd || this.workspace);
+    if (cls.kind === 'url') {
+      this.openArtifact({
+        kind: 'url',
+        label: label || cls.target,
+        value: cls.target,
+        origin: 'Link from conversation',
+      });
+      return;
+    }
+    if (cls.kind === 'file') {
+      const base = cls.target.split(/[\\/]/).filter(Boolean).pop() || cls.target;
+      this.openArtifact({
+        kind: 'file',
+        label: label || base,
+        value: cls.target,
+        origin: 'Link from conversation',
+      });
+      return;
+    }
+    if (cls.kind === 'item') {
+      this.openArtifact({
+        kind: 'item',
+        label: label || cls.target,
+        value: cls.target,
+        origin: `Work item (${cls.typeId ?? ''})`,
+        data: { typeId: cls.typeId, itemId: cls.itemId, link: cls.target },
+      });
+      return;
+    }
+    if (cls.kind === 'session') {
+      this.openSession({ id: cls.target, name: label || cls.target.slice(0, 8) });
+      return;
+    }
+    this.confirmExternalLink(cls.target);
+  }
+
+  confirmExternalLink(url: string): void {
+    this.modal = {
+      id: 'open-external-link',
+      title: 'Open this link outside Simple Harness?',
+      body: url,
+      buttons: [
+        { id: 'open', label: 'Open in browser', primary: true },
+        { id: 'copy', label: 'Copy link' },
+        { id: 'cancel', label: 'Cancel', defaultFocus: true },
+      ],
+      onResult: (btn) => {
+        this.modal = null;
+        if (btn === 'open') {
+          call('open_external', { target: url }).catch(() => {});
+        } else if (btn === 'copy') {
+          navigator.clipboard?.writeText(url).catch(() => {});
+          this.showToast('Link copied.', 'ok');
+        }
+      },
+    };
+  }
+
+  setRightTab(tab: 'artifacts' | 'steps' | 'help'): void {
+    this.rightTab = tab;
+    if (tab === 'artifacts') {
+      this.artifactsUnseen = false;
+    }
+    if (this.rightCollapsed) {
+      this.rightCollapsed = false;
+      this.afterPaneChange();
+    } else {
+      this.scheduleSaveWorkspace();
     }
   }
 
