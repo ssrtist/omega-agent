@@ -1,0 +1,30 @@
+{
+  "format": "simple-harness-profile",
+  "version": 1,
+  "name": "Example",
+  "exportedFrom": "Simple Harness 1.0.0",
+  "instructions": {
+    "global": {
+      "standing": "",
+      "startup": ""
+    },
+    "categories": {
+      "blank": {
+        "standing": "",
+        "startup": "",
+        "replaceGlobal": false,
+        "autoSend": false
+      }
+    }
+  },
+  "triageLabels": {
+    "done": "Done",
+    "not-mine": "Not mine",
+    "no-action": "No action needed",
+    "ignore": "Ignore",
+    "clear": "Clear"
+  },
+  "workTypes": [],
+  "defaultFilters": {},
+  "reportIssueUrl": ""
+}

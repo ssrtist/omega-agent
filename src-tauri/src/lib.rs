@@ -2,6 +2,7 @@
 
 pub mod acp;
 pub mod ask;
+pub mod automations;
 pub mod config;
 pub mod connectors;
 pub mod core;
@@ -11,12 +12,14 @@ pub mod models;
 pub mod notify;
 pub mod permask;
 pub mod preview;
+pub mod profiles;
 pub mod pty;
 pub mod quota;
 pub mod secrets;
 pub mod sessions;
 pub mod shellperm;
 pub mod shellrun;
+pub mod skills;
 pub mod titlebar;
 pub mod triage;
 pub mod webconn;

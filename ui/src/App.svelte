@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import AttentionDrawer from './components/AttentionDrawer.svelte';
+  import AutomationsModal from './components/AutomationsModal.svelte';
+  import CommandPalette from './components/CommandPalette.svelte';
   import Composer from './components/Composer.svelte';
   import ConnectorsEditor from './components/ConnectorsEditor.svelte';
   import ConversationView from './components/ConversationView.svelte';
@@ -9,8 +11,12 @@
   import Icon from './components/Icon.svelte';
   import LeftPane from './components/LeftPane.svelte';
   import ModalDialog from './components/ModalDialog.svelte';
+  import ProfileImportModal from './components/ProfileImportModal.svelte';
   import Ribbon from './components/Ribbon.svelte';
   import RightPane from './components/RightPane.svelte';
+  import SettingsView from './components/SettingsView.svelte';
+  import ShortcutsView from './components/ShortcutsView.svelte';
+  import SkillsHubView from './components/SkillsHubView.svelte';
   import SplashOverlay from './components/SplashOverlay.svelte';
   import StartHereCard from './components/StartHereCard.svelte';
   import StatusBar from './components/StatusBar.svelte';
@@ -385,6 +391,14 @@
           {/key}
         {:else if store.activeTab?.kind === 'view' && store.activeTab.viewId === 'connectors'}
           <ConnectorsEditor />
+        {:else if store.activeTab?.kind === 'view' && store.activeTab.viewId === 'settings'}
+          <SettingsView />
+        {:else if store.activeTab?.kind === 'view' && store.activeTab.viewId === 'shortcuts'}
+          <ShortcutsView />
+        {:else if store.activeTab?.kind === 'view' && store.activeTab.viewId === 'skills'}
+          <SkillsHubView mode="skills" />
+        {:else if store.activeTab?.kind === 'view' && store.activeTab.viewId === 'agents'}
+          <SkillsHubView mode="agents" />
         {:else if store.activeTab}
           <div class="tab-placeholder">
             <h2>{store.activeTab.title}</h2>
@@ -531,6 +545,18 @@
       }}
       onClose={() => (store.whatsNewOpen = false)}
     />
+  {/if}
+
+  {#if store.paletteOpen}
+    <CommandPalette onClose={() => (store.paletteOpen = false)} />
+  {/if}
+
+  {#if store.automationsOpen}
+    <AutomationsModal onClose={() => (store.automationsOpen = false)} />
+  {/if}
+
+  {#if store.profileImportOpen}
+    <ProfileImportModal onClose={() => (store.profileImportOpen = false)} />
   {/if}
 
   {#if store.modal}

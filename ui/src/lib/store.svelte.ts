@@ -74,6 +74,7 @@ import {
   selectTabByDigit,
   type WorkspaceTab,
 } from './tabs.ts';
+import type { SettingsPageId } from './palette.ts';
 import type { UiMode } from './uimode.ts';
 import {
   nextBackoffSeconds,
@@ -343,7 +344,18 @@ class AppStore {
   startingDraftId = $state<string | null>(null);
   lastEscAt = 0;
 
-  // Menus, drawers, banners, dialogs
+  // M9: Settings, Palette, Automations, Profile Import & Instructions
+  settingsPage = $state<SettingsPageId>('general');
+  paletteOpen = $state(false);
+  automationsOpen = $state(false);
+  profileImportOpen = $state(false);
+  instructions = $state<{
+    global: { standing: string; startup: string };
+    categories: Record<string, { standing: string; startup: string }>;
+  }>({
+    global: { standing: '', startup: '' },
+    categories: {},
+  });
   fileMenuOpen = $state(false);
   accountMenuOpen = $state(false);
   allTabsMenuOpen = $state(false);
@@ -514,6 +526,19 @@ class AppStore {
         this.viewDefaults = {
           ...this.viewDefaults,
           ...(glob.viewDefaults as Partial<ShowFlags>),
+        };
+      }
+      if (glob.instructions && typeof glob.instructions === 'object') {
+        const gi = glob.instructions as {
+          global?: { standing?: string; startup?: string };
+          categories?: Record<string, { standing: string; startup: string }>;
+        };
+        this.instructions = {
+          global: {
+            standing: gi.global?.standing ?? '',
+            startup: gi.global?.startup ?? '',
+          },
+          categories: gi.categories ?? {},
         };
       }
       const extras = glob.profileExtras as Record<string, unknown> | undefined;
@@ -2916,6 +2941,74 @@ class AppStore {
     };
   }
 
+  openSettingsPage(page: SettingsPageId): void {
+    this.settingsPage = page;
+    this.openViewTab('settings', 'Settings');
+  }
+
+  saveInstructionCategory(cat: string, standing: string, startup: string): void {
+    if (cat === 'global') {
+      this.instructions = {
+        ...this.instructions,
+        global: { standing, startup },
+      };
+    } else {
+      this.instructions = {
+        ...this.instructions,
+        categories: {
+          ...this.instructions.categories,
+          [cat]: { standing, startup },
+        },
+      };
+    }
+    this.scheduleSaveGlobal();
+  }
+
+  async exportProfileToClipboardOrFile(): Promise<void> {
+    const prof = await call<Record<string, unknown>>('profile_export', {
+      name: 'Simple Harness Profile',
+    }).catch(() => null);
+    if (!prof) return;
+    const text = JSON.stringify(prof, null, 2);
+    await navigator.clipboard?.writeText(text).catch(() => {});
+    this.showToast('Profile JSON exported (zero secrets included) and copied to clipboard.', 'ok');
+  }
+
+  sendToAnotherSessionPrompt(): void {
+    const cur = this.activeTab;
+    if (!cur || cur.kind !== 'session') return;
+    const conv = this.conversations[cur.id];
+    const lastReply = conv
+      ? [...conv.events]
+          .reverse()
+          .find((e) => e.type === 'assistant.message')?.data?.content
+      : '';
+    const others = this.tabs.filter((t) => t.kind === 'session' && t.id !== cur.id);
+    if (others.length === 0) {
+      this.showToast('Open another session tab first to Send to it.', 'info');
+      return;
+    }
+    const target = others[0];
+    this.modal = {
+      id: 'send-to-session',
+      title: `Send last reply to "${target.title}"`,
+      body: 'Edit the text to send to the other session tab:',
+      inputLabel: 'Prompt text',
+      inputValue: String(lastReply || '').slice(0, 1500),
+      buttons: [
+        { id: 'send', label: 'Send', primary: true, defaultFocus: true },
+        { id: 'cancel', label: 'Cancel' },
+      ],
+      onResult: async (btn, val) => {
+        this.modal = null;
+        if (btn === 'send' && val?.trim()) {
+          this.selectTab(target.id);
+          await this.sendFromComposer(target.id, val.trim(), 'send');
+        }
+      },
+    };
+  }
+
   async runCommand(id: string): Promise<void> {
     this.closeAllMenus();
     switch (id) {
@@ -3003,6 +3096,30 @@ class AppStore {
       case 'view.autoread':
         this.autoRead = !this.autoRead;
         this.scheduleSaveGlobal();
+        break;
+      case 'palette.open':
+        this.paletteOpen = !this.paletteOpen;
+        break;
+      case 'automate.dialog':
+      case 'automate.chain':
+        this.automationsOpen = true;
+        break;
+      case 'automate.pause_all':
+        await call('automations_pause_all', { paused: true }).catch(() => {});
+        this.showToast('Paused all automations.', 'info');
+        break;
+      case 'automate.resume_all':
+        await call('automations_pause_all', { paused: false }).catch(() => {});
+        this.showToast('Resumed all automations.', 'ok');
+        break;
+      case 'session.send_to':
+        this.sendToAnotherSessionPrompt();
+        break;
+      case 'file.profile_export':
+        await this.exportProfileToClipboardOrFile();
+        break;
+      case 'file.profile_import':
+        this.profileImportOpen = true;
         break;
       case 'file.settings':
         this.openViewTab('settings', 'Settings');
@@ -3149,6 +3266,7 @@ class AppStore {
       ribbonCollapsed: this.ribbonCollapsed,
       uiMode: this.uiMode,
       autoRead: this.autoRead,
+      instructions: this.instructions,
       viewDefaults: { ...this.viewDefaults },
     };
   }

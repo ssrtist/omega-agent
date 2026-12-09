@@ -373,6 +373,28 @@ impl Core {
             crate::config::user_home()
         };
 
+        let glob_now = load_global_at(&self.sh_home);
+        let standing_global = glob_now
+            .get("instructions")
+            .and_then(|i| i.get("global"))
+            .and_then(|gl| gl.get("standing"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let net_rec = glob_now
+            .get("networkRecovery")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let has_item_snap = cwd.join("item.json").is_file();
+        let sys_append = crate::profiles::build_engine_system_prompt_append(
+            req.engine,
+            net_rec,
+            &req.ask,
+            &req.policy,
+            has_item_snap,
+            standing_global,
+        );
+        let standing_hash = crate::secrets::sha256_hex(sys_append.as_bytes())[..16].to_string();
+
         let acp_params = AcpTurnParams {
             sid: sid.clone(),
             conversation_id: req.conversation_id.clone(),
@@ -391,8 +413,8 @@ impl Core {
             ask_timeout_s: req.ask_timeout.max(5),
             unattended: req.ask == "unattended",
             engine_rule: req.engine,
-            standing_hash: String::new(),
-            system_prompt_append: None,
+            standing_hash,
+            system_prompt_append: if sys_append.is_empty() { None } else { Some(sys_append) },
         };
 
         let host = match self.acp_pool.acquire(&exe, &acp_params) {
@@ -2093,6 +2115,105 @@ impl Core {
                     g.mark_opened(type_id);
                 }
                 Ok(json!({ "cleared": true }))
+            }
+            // ---- Profiles, Instructions, Skills, Custom Agents & Automations (M9) ----
+            "profile_export" => {
+                let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("Simple Harness Profile");
+                let only_id = args.get("typeId").and_then(|v| v.as_str());
+                Ok(crate::profiles::export_profile(&self.sh_home, name, only_id))
+            }
+            "profile_save" => {
+                let path = args.get("path").and_then(|v| v.as_str()).ok_or("missing path")?;
+                let text = args.get("text").and_then(|v| v.as_str()).ok_or("missing text")?;
+                crate::profiles::save_profile_file(&self.sh_home, path, text)
+            }
+            "profile_import_preview" => {
+                let raw = args.get("text").and_then(|v| v.as_str()).ok_or("missing text")?;
+                crate::profiles::preview_profile_import(&self.sh_home, raw)
+            }
+            "profile_import_apply" => {
+                let raw = args.get("text").and_then(|v| v.as_str()).ok_or("missing text")?;
+                crate::profiles::apply_profile_import(&self.sh_home, raw, &args)
+            }
+            "instruction_preview" => {
+                let tpl = args.get("template").and_then(|v| v.as_str()).unwrap_or("");
+                let mut ctx = HashMap::new();
+                if let Some(m) = args.get("context").and_then(|v| v.as_object()) {
+                    for (k, v) in m {
+                        if let Some(s) = v.as_str() {
+                            ctx.insert(k.clone(), s.to_string());
+                        }
+                    }
+                }
+                let (expanded, missing) = crate::profiles::expand_instruction_tokens(tpl, &ctx);
+                Ok(json!({ "expanded": expanded, "missing": missing }))
+            }
+            "engine_rules_text" => Ok(json!({
+                "askBridge": crate::profiles::RULE_ASK_BRIDGE,
+                "askReadOnly": crate::profiles::RULE_ASK_READONLY,
+                "askUnattended": crate::profiles::RULE_ASK_UNATTENDED,
+                "networkRecovery": crate::profiles::RULE_NETWORK_RECOVERY,
+                "itemCitations": crate::profiles::RULE_ITEM_CITATIONS
+            })),
+            "skills_list" => {
+                let root = crate::skills::gemini_skills_dir();
+                Ok(Value::Array(crate::skills::list_skills(&root, Some(&self.workspace))))
+            }
+            "skills_uninstall" => {
+                let name = args.get("name").and_then(|v| v.as_str()).ok_or("missing name")?;
+                let root = crate::skills::gemini_skills_dir();
+                let bak = crate::skills::gemini_skills_backup_dir();
+                crate::skills::uninstall_skill(&root, &bak, name)
+            }
+            "skills_backups" => {
+                let bak = crate::skills::gemini_skills_backup_dir();
+                Ok(Value::Array(crate::skills::list_skill_backups(&bak)))
+            }
+            "skills_restore" => {
+                let name = args.get("name").and_then(|v| v.as_str()).ok_or("missing name")?;
+                let path = args.get("path").and_then(|v| v.as_str()).ok_or("missing path")?;
+                let root = crate::skills::gemini_skills_dir();
+                crate::skills::restore_skill_backup(&root, Path::new(path), name)
+            }
+            "skills_source_inspect" => {
+                let path = args.get("path").and_then(|v| v.as_str()).ok_or("missing path")?;
+                Ok(Value::Array(crate::skills::inspect_skill_source(Path::new(path))?))
+            }
+            "skills_source_install" => {
+                let path = args.get("path").and_then(|v| v.as_str()).ok_or("missing path")?;
+                let replace = args.get("replace").and_then(|v| v.as_bool()).unwrap_or(false);
+                let root = crate::skills::gemini_skills_dir();
+                let bak = crate::skills::gemini_skills_backup_dir();
+                crate::skills::install_skill_from_folder(&root, &bak, Path::new(path), replace)
+            }
+            "custom_agents_list" => Ok(Value::Array(crate::skills::list_custom_agents(&self.workspace))),
+            "automations_list" => Ok(crate::automations::automations_to_json(
+                &crate::automations::list_automations(&self.workspace),
+            )),
+            "automation_save" => {
+                let raw = args.get("item").cloned().ok_or("missing item")?;
+                let def: crate::automations::AutomationDef =
+                    serde_json::from_value(raw).map_err(|e| format!("Invalid automation: {e}"))?;
+                let list = crate::automations::upsert_automation(&self.workspace, def)?;
+                Ok(crate::automations::automations_to_json(&list))
+            }
+            "automation_delete" => {
+                let id = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
+                let list = crate::automations::delete_automation(&self.workspace, id)?;
+                Ok(crate::automations::automations_to_json(&list))
+            }
+            "automations_pause_all" => {
+                let paused = args.get("paused").and_then(|v| v.as_bool()).unwrap_or(true);
+                let list = crate::automations::set_all_paused(&self.workspace, paused)?;
+                Ok(crate::automations::automations_to_json(&list))
+            }
+            "automation_record_run" => {
+                let id = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
+                let status = args.get("status").and_then(|v| v.as_str()).unwrap_or("ok");
+                let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+                let sid = args.get("sessionId").and_then(|v| v.as_str()).unwrap_or("");
+                let list = crate::automations::record_run(&self.workspace, id, status, summary, sid)?;
+                Ok(crate::automations::automations_to_json(&list))
             }
             "work_secret_set" => {
                 let type_id = args.get("typeId").and_then(|v| v.as_str()).ok_or("missing typeId")?;
