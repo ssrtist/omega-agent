@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatAge, type SessionInfo } from '../lib/model.ts';
   import { store } from '../lib/store.svelte.ts';
   import { isWorkTypeVisibleInMode } from '../lib/uimode.ts';
   import Icon from './Icon.svelte';
@@ -8,6 +9,7 @@
   }
   let { asRail = false }: Props = $props();
 
+  let collapsed = $state<Record<string, boolean>>({});
   let totalAttention = $derived(
     store.pendingQuestions + store.pendingPermissions + store.failedCount + store.stalledCount,
   );
@@ -18,9 +20,36 @@
 
   let searchVal = $derived(store.leftMode === 'sessions' ? store.sessionsQuery : store.workQuery);
 
+  // Partition sessions: Pinned > Live > Started here > History (SES-03..07)
+  let partitioned = $derived.by(() => {
+    const pinSet = new Set(store.pinnedSessions);
+    const pinned: SessionInfo[] = [];
+    const live: SessionInfo[] = [];
+    const hosted: SessionInfo[] = [];
+    const history: SessionInfo[] = [];
+
+    for (const s of store.sessions) {
+      if (pinSet.has(s.id)) {
+        pinned.push(s);
+      } else if (s.live || s.running) {
+        live.push(s);
+      } else if (s.source === 'harness' || store.sessionMeta[s.id]?.hosted) {
+        hosted.push(s);
+      } else {
+        history.push(s);
+      }
+    }
+    return { pinned, live, hosted, history };
+  });
+
   function setSearch(val: string) {
-    if (store.leftMode === 'sessions') store.sessionsQuery = val;
-    else store.workQuery = val;
+    if (store.leftMode === 'sessions') {
+      store.sessionsQuery = val;
+      if (!val.trim()) store.searchHits = [];
+      store.refreshSessions(val);
+    } else {
+      store.workQuery = val;
+    }
   }
 
   function onSearchKeyDown(e: KeyboardEvent) {
@@ -28,7 +57,16 @@
       e.preventDefault();
       e.stopPropagation();
       setSearch('');
+      return;
     }
+    if (e.key === 'Enter' && store.leftMode === 'sessions' && searchVal.trim()) {
+      e.preventDefault();
+      store.searchConversations(searchVal);
+    }
+  }
+
+  function toggleSec(id: string) {
+    collapsed = { ...collapsed, [id]: !collapsed[id] };
   }
 
   function onModeKeyDown(e: KeyboardEvent) {
@@ -101,7 +139,7 @@
   </aside>
 {:else}
   <aside class="left-pane" data-pane="left" aria-label="Sessions and Work">
-    <!-- Needs attention (always visible in both modes, 02 §2.7.1) -->
+    <!-- Needs attention (SES-01) -->
     <section class="attn-box" class:empty={totalAttention === 0} aria-label="Needs attention">
       <div class="attn-head">
         <span>⚑ Needs attention {totalAttention}</span>
@@ -148,7 +186,7 @@
       </button>
     </div>
 
-    <!-- Shared search box with clear × (A11Y-06) -->
+    <!-- Shared search box with clear × (SES-02, A11Y-06) -->
     <div class="search-wrap">
       <span class="search-ico"><Icon name="search" size={14} /></span>
       <input
@@ -163,12 +201,7 @@
         onkeydown={onSearchKeyDown}
       />
       {#if searchVal.length > 0}
-        <button
-          type="button"
-          class="clear-btn"
-          aria-label="Clear filter"
-          onclick={() => setSearch('')}
-        >
+        <button type="button" class="clear-btn" aria-label="Clear filter" onclick={() => setSearch('')}>
           <Icon name="dismiss" size={12} />
         </button>
       {/if}
@@ -177,27 +210,192 @@
     <!-- Sections body -->
     <div class="pane-scroll">
       {#if store.leftMode === 'sessions'}
-        <div class="sh">
-          <Icon name="pin" size={12} />
-          <span class="sh-name">Pinned</span>
-          <span class="sh-c">0</span>
-        </div>
-        <div class="sh">
+        <!-- Pinned -->
+        {#if partitioned.pinned.length > 0 || store.sessionsQuery.trim()}
+          <button type="button" class="sh" onclick={() => toggleSec('pinned')}>
+            <Icon name={collapsed.pinned ? 'chevron_right' : 'chevron_down'} size={12} />
+            <Icon name="pin" size={12} />
+            <span class="sh-name">Pinned</span>
+            <span class="sh-c">{partitioned.pinned.length}</span>
+          </button>
+          {#if !collapsed.pinned}
+            {#each partitioned.pinned as s (s.id)}
+              <div
+                class="srow"
+                class:selected={store.activeTabId === s.id}
+                role="button"
+                tabindex="0"
+                title={`${s.id}${s.cwd ? ` · ${s.cwd}` : ''}`}
+                onclick={() => store.openSession(s)}
+                onkeydown={(e) => e.key === 'Enter' && store.openSession(s)}
+              >
+                <span class="sdot" class:working={s.running} class:live={s.live && !s.running}></span>
+                <span class="stitle">{s.name}</span>
+                <span class="sage">{formatAge(s.updatedAt)}</span>
+                <button
+                  type="button"
+                  class="sact pinned"
+                  aria-label="Unpin session"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    store.togglePinSession(s.id);
+                  }}
+                >
+                  <Icon name="pin" size={12} />
+                </button>
+              </div>
+            {/each}
+          {/if}
+        {/if}
+
+        <!-- Live -->
+        <button type="button" class="sh" onclick={() => toggleSec('live')}>
+          <Icon name={collapsed.live ? 'chevron_right' : 'chevron_down'} size={12} />
           <Icon name="person" size={12} />
           <span class="sh-name">Live</span>
-          <span class="sh-c">0</span>
-        </div>
-        <div class="empty-note">no live sessions</div>
-        <div class="sh">
+          <span class="sh-c">{partitioned.live.length}</span>
+        </button>
+        {#if !collapsed.live}
+          {#if partitioned.live.length === 0}
+            <div class="empty-note">no live sessions</div>
+          {:else}
+            {#each partitioned.live as s (s.id)}
+              <div
+                class="srow"
+                class:selected={store.activeTabId === s.id}
+                role="button"
+                tabindex="0"
+                title={`${s.id}${s.cwd ? ` · ${s.cwd}` : ''}`}
+                onclick={() => store.openSession(s)}
+                onkeydown={(e) => e.key === 'Enter' && store.openSession(s)}
+              >
+                <span class="sdot working"></span>
+                <span class="stitle">{s.name}</span>
+                <span class="spil">Harness</span>
+                <span class="sage">{formatAge(s.updatedAt)}</span>
+              </div>
+            {/each}
+          {/if}
+        {/if}
+
+        <!-- Started here -->
+        <button type="button" class="sh" onclick={() => toggleSec('hosted')}>
+          <Icon name={collapsed.hosted ? 'chevron_right' : 'chevron_down'} size={12} />
           <Icon name="bot" size={12} />
           <span class="sh-name">Started here</span>
-          <span class="sh-c">0</span>
-        </div>
-        <div class="sh">
+          <span class="sh-c">{partitioned.hosted.length}</span>
+        </button>
+        {#if !collapsed.hosted}
+          {#each partitioned.hosted as s (s.id)}
+            <div
+              class="srow"
+              class:selected={store.activeTabId === s.id}
+              role="button"
+              tabindex="0"
+              title={`${s.id}${s.cwd ? ` · ${s.cwd}` : ''}`}
+              onclick={() => store.openSession(s)}
+              onkeydown={(e) => e.key === 'Enter' && store.openSession(s)}
+            >
+              <span class="sdot"></span>
+              <span class="stitle">{s.name}</span>
+              <span class="sage">{formatAge(s.updatedAt)}</span>
+              <button
+                type="button"
+                class="sact"
+                aria-label="Pin session"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  store.togglePinSession(s.id);
+                }}
+              >
+                <Icon name="pin" size={12} />
+              </button>
+              <button
+                type="button"
+                class="sact"
+                aria-label="Remove from Started here"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  store.removeFromStartedHere(s.id);
+                }}
+              >
+                ×
+              </button>
+            </div>
+          {/each}
+        {/if}
+
+        <!-- History -->
+        <button type="button" class="sh" onclick={() => toggleSec('history')}>
+          <Icon name={collapsed.history ? 'chevron_right' : 'chevron_down'} size={12} />
           <Icon name="history" size={12} />
           <span class="sh-name">History</span>
-          <span class="sh-c">0</span>
-        </div>
+          <span class="sh-c">{partitioned.history.length}</span>
+        </button>
+        {#if !collapsed.history}
+          {#each partitioned.history as s (s.id)}
+            <div
+              class="srow"
+              class:selected={store.activeTabId === s.id}
+              role="button"
+              tabindex="0"
+              title={`${s.id}${s.cwd ? ` · ${s.cwd}` : ''}`}
+              onclick={() => store.openSession(s)}
+              onkeydown={(e) => e.key === 'Enter' && store.openSession(s)}
+            >
+              <span class="sdot"></span>
+              <span class="stitle">{s.name}</span>
+              <span class="stag">CLI</span>
+              <span class="sage">{formatAge(s.updatedAt)}</span>
+              <button
+                type="button"
+                class="sact"
+                aria-label="Pin session"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  store.togglePinSession(s.id);
+                }}
+              >
+                <Icon name="pin" size={12} />
+              </button>
+            </div>
+          {/each}
+          {#if store.sessionsTotal > store.sessions.length}
+            <button type="button" class="load-more" onclick={() => store.loadMoreSessions()}>
+              Load 100 more…
+            </button>
+          {/if}
+        {/if}
+
+        <!-- Inline conversation search trigger & hits (SES-02, SES-12) -->
+        {#if store.sessionsQuery.trim()}
+          <button
+            type="button"
+            class="search-trigger"
+            onclick={() => store.searchConversations(store.sessionsQuery)}
+          >
+            <span>⌕ Search conversations for '{store.sessionsQuery.trim()}'</span>
+            <kbd>Enter</kbd>
+          </button>
+          {#if store.searchingConversations}
+            <div class="empty-note">Searching transcripts…</div>
+          {:else if store.searchHits.length > 0}
+            <div class="hits-box">
+              {#each store.searchHits as hit (hit.id)}
+                <button
+                  type="button"
+                  class="hit-row"
+                  onclick={() => store.openSession({ id: hit.id, name: hit.name })}
+                >
+                  <div class="hit-title">{hit.name}</div>
+                  {#if hit.matches[0]}
+                    <div class="hit-snip">{hit.matches[0].snippet}</div>
+                  {/if}
+                </button>
+              {/each}
+            </div>
+          {/if}
+        {/if}
       {:else}
         {#each visibleWorkTypes as wt}
           <div class="sh">
@@ -344,13 +542,19 @@
     overflow-y: auto;
   }
   .sh {
+    width: 100%;
     display: flex;
     align-items: center;
     gap: 6px;
     padding: 5px 10px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    background: transparent;
+    color: var(--fg);
+    text-align: left;
+    cursor: pointer;
     font-size: 12px;
     font-weight: 600;
-    border-bottom: 1px solid var(--line);
   }
   :global(html[data-theme="classic"]) .sh {
     background: var(--sh-bg);
@@ -369,6 +573,123 @@
     color: var(--dim);
     font-weight: 400;
     font-variant-numeric: tabular-nums;
+  }
+  .srow {
+    height: var(--row);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px 0 18px;
+    cursor: pointer;
+    font-size: var(--fs);
+  }
+  .srow:hover {
+    background: var(--hover);
+  }
+  .srow.selected {
+    background: color-mix(in srgb, var(--acc) 22%, var(--bg));
+    box-shadow: inset 3px 0 0 var(--acc);
+    font-weight: 600;
+  }
+  :global(html[data-theme="dark"]) .srow.selected {
+    background: color-mix(in srgb, var(--acc) 30%, var(--bg));
+  }
+  :global(html[data-theme="hc"]) .srow.selected {
+    background: var(--surface);
+    color: var(--selection-text);
+    outline: 2px solid var(--selection-border);
+  }
+  .sdot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--dim);
+    flex-shrink: 0;
+  }
+  .sdot.live {
+    background: var(--live);
+    box-shadow: 0 0 5px var(--live);
+  }
+  .sdot.working {
+    background: var(--ok);
+    animation: workglow 1.6s ease-in-out infinite;
+  }
+  .stitle {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .stag,
+  .spil {
+    padding: 0 4px;
+    border-radius: 3px;
+    border: 1px solid var(--line);
+    font-size: 11px;
+    color: var(--dim);
+  }
+  .sage {
+    font-size: 11px;
+    color: var(--dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .sact {
+    border: 0;
+    background: transparent;
+    padding: 1px 3px;
+    cursor: pointer;
+    opacity: 0;
+    display: inline-flex;
+  }
+  .srow:hover .sact,
+  .sact.pinned {
+    opacity: 1;
+  }
+  .load-more,
+  .search-trigger {
+    width: 100%;
+    padding: 6px 12px;
+    border: 0;
+    border-top: 1px solid var(--line);
+    background: transparent;
+    color: var(--acc);
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+  }
+  .load-more:hover,
+  .search-trigger:hover {
+    background: var(--hover);
+  }
+  .hits-box {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--line);
+  }
+  .hit-row {
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+    text-align: left;
+    padding: 6px 10px;
+    cursor: pointer;
+  }
+  .hit-row:hover {
+    background: var(--hover);
+  }
+  .hit-title {
+    font-weight: 600;
+    font-size: 11.5px;
+  }
+  .hit-snip {
+    font-size: 11px;
+    color: var(--dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .empty-note {
     padding: 6px 18px;
@@ -401,8 +722,6 @@
   .mini-btn:hover {
     background: var(--hover);
   }
-
-  /* 40 px collapsed left rail (02 §2.7.7) */
   .rail {
     width: 40px;
     height: 100%;

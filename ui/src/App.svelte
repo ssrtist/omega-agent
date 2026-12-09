@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import Composer from './components/Composer.svelte';
+  import ConversationView from './components/ConversationView.svelte';
   import FileMenu from './components/FileMenu.svelte';
   import Icon from './components/Icon.svelte';
   import LeftPane from './components/LeftPane.svelte';
@@ -11,6 +13,9 @@
   import TabStrip from './components/TabStrip.svelte';
   import { RAIL_WIDTH, SPLITTER_WIDTH } from './lib/layout.ts';
   import { store } from './lib/store.svelte.ts';
+
+  let composerText = $state('');
+  let composerEl: HTMLTextAreaElement | undefined = $state();
 
   onMount(() => {
     store.init();
@@ -27,11 +32,17 @@
 
       const inTerminal = Boolean((e.target as HTMLElement | null)?.closest('.xterm'));
 
-      // Escape closes menus or overlay drawers
+      // Escape closes menus/drawers, or Esc Esc within 1 s stops active turn when prompt box empty (QUE-07)
       if (e.key === 'Escape') {
         if (store.fileMenuOpen || store.accountMenuOpen || store.allTabsMenuOpen) {
           e.preventDefault();
           store.closeAllMenus();
+          return;
+        }
+        if (store.findOpen) {
+          e.preventDefault();
+          store.findOpen = false;
+          store.findQuery = '';
           return;
         }
         if (store.layout.leftAsDrawer && !store.leftRail) {
@@ -42,6 +53,16 @@
         if (store.layout.rightAsDrawer && !store.rightCollapsed) {
           e.preventDefault();
           store.toggleRightPane();
+          return;
+        }
+        if (store.activeTab?.running && !composerText.trim()) {
+          const now = Date.now();
+          if (now - store.lastEscAt <= 1000) {
+            store.lastEscAt = 0;
+            store.stopTurn(store.activeTab.id);
+          } else {
+            store.lastEscAt = now;
+          }
           return;
         }
       }
@@ -104,6 +125,18 @@
         }
         if (!e.altKey) {
           const k = e.key.toLowerCase();
+          if (k === 'f' && !e.shiftKey) {
+            if (store.activeTab?.kind === 'session') {
+              e.preventDefault();
+              store.findOpen = true;
+              return;
+            }
+          }
+          if (k === 'l' && !e.shiftKey && !inTerminal) {
+            e.preventDefault();
+            composerEl?.focus();
+            return;
+          }
           if (k === 'b' && !e.shiftKey) {
             e.preventDefault();
             store.toggleLeftPane();
@@ -254,7 +287,7 @@
     {/if}
 
     <!-- Left splitter -->
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <div
       class="splitter"
       class:hidden={!store.layout.leftInGrid}
@@ -279,17 +312,24 @@
             <h2>Startup error</h2>
             <p>{store.fatalError}</p>
           </div>
+        {:else if store.activeTab && (store.activeTab.kind === 'session' || store.activeTab.kind === 'draft')}
+          <ConversationView
+            tab={store.activeTab}
+            onInsertIntoPrompt={(snippet) => {
+              composerText = composerText ? `${composerText}\n${snippet}` : snippet;
+              composerEl?.focus();
+            }}
+          />
+          <Composer
+            tab={store.activeTab}
+            bind:text={composerText}
+            bind:textareaEl={composerEl}
+          />
         {:else if store.activeTab}
           <div class="tab-placeholder">
             <h2>{store.activeTab.title}</h2>
             <p class="dim">
-              {#if store.activeTab.kind === 'draft'}
-                New Antigravity session draft. Full conversation and streaming engine arrive in Milestone 2.
-              {:else if store.activeTab.kind === 'view'}
-                View: {store.activeTab.viewId} (Milestone 1 shell active; view content arrives in its assigned milestone).
-              {:else}
-                Session tab: {store.activeTab.id}
-              {/if}
+              View: {store.activeTab.viewId} (arrives in its assigned milestone).
             </p>
           </div>
         {:else}
@@ -307,7 +347,7 @@
     </section>
 
     <!-- Right splitter -->
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <div
       class="splitter"
       class:hidden={!store.layout.rightInGrid}
@@ -363,8 +403,32 @@
     <div class="drag-shield" role="presentation"></div>
   {/if}
 
-  {#if store.toastText}
-    <div class="toast cz" role="status">{store.toastText}</div>
+  {#if store.toast}
+    <div
+      class="toast cz"
+      class:ok={store.toast.severity === 'ok'}
+      class:warn={store.toast.severity === 'warn'}
+      class:error={store.toast.severity === 'error'}
+      role="status"
+    >
+      <span class="toast-msg">{store.toast.text}</span>
+      {#if store.toast.actionLabel && store.toast.onAction}
+        <button
+          type="button"
+          class="toast-act"
+          onclick={() => {
+            const fn = store.toast?.onAction;
+            store.dismissToast();
+            fn?.();
+          }}
+        >
+          {store.toast.actionLabel}
+        </button>
+      {/if}
+      <button type="button" class="toast-x" aria-label="Dismiss toast" onclick={() => store.dismissToast()}>
+        ×
+      </button>
+    </div>
   {/if}
 
   {#if store.modal}
@@ -539,5 +603,36 @@
     border-left: 4px solid var(--acc);
     border-radius: 5px;
     box-shadow: 0 4px 14px var(--shade-25);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .toast.ok {
+    border-left-color: var(--ok);
+  }
+  .toast.warn {
+    border-left-color: var(--warn);
+  }
+  .toast.error {
+    border-left-color: var(--err);
+  }
+  .toast-msg {
+    flex: 1;
+  }
+  .toast-act {
+    padding: 2px 8px;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    background: var(--bg);
+    color: var(--acc);
+    font-weight: 600;
+    cursor: pointer;
+    font-size: 11.5px;
+  }
+  .toast-x {
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    padding: 0 3px;
   }
 </style>

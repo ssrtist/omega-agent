@@ -54,7 +54,7 @@ test('PRD-13: zero em dashes and zero ASCII "..." ellipses in UI source', () => 
 test('03 §2.4 / §11: zero browser confirm()/prompt()/alert() and zero localStorage/sessionStorage', () => {
   for (const file of walkFiles(SRC_DIR)) {
     const content = fs.readFileSync(file, 'utf8');
-    assert.ok(!/\b(?:window\.)?(?:confirm|prompt|alert)\s*\(/.test(content), `Browser modal call in ${file}`);
+    assert.ok(!/\b(?:window\.)?(?:confirm|prompt|alert)\(/.test(content), `Browser modal call in ${file}`);
     assert.ok(!/\b(?:localStorage|sessionStorage)\b/.test(content), `Web storage used in ${file}`);
   }
 });

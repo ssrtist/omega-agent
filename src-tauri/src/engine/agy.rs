@@ -1,5 +1,6 @@
 use crate::config::agy_home;
 use crate::engine::{EngineBackend, EngineResolveInfo, ModelInfo, UsageBucket};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -11,11 +12,207 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const MIN_AGY_VERSION: (u32, u32, u32) = (1, 5, 0);
 
+#[derive(Debug, Clone)]
+pub struct PrintTurnArgs {
+    pub prompt: String,
+    pub conversation_id: Option<String>,
+    pub policy: String,
+    pub policy_flags: Vec<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub agent: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ParsedStreamLine {
+    pub conversation_id: Option<String>,
+    pub events: Vec<Value>,
+    pub result_usage: Option<Value>,
+    pub result_status: Option<String>,
+    pub result_response: Option<String>,
+}
+
 pub struct AgyBackend;
 
 impl AgyBackend {
     pub fn new() -> Self {
         Self
+    }
+
+    /// Build exact CLI argv for `agy.exe -p --output-format stream-json`.
+    pub fn build_print_args(req: &PrintTurnArgs) -> Vec<String> {
+        let mut args = vec![
+            "-p".to_string(),
+            req.prompt.clone(),
+            "--output-format".to_string(),
+            "stream-json".to_string(),
+            "--print-timeout".to_string(),
+            "0s".to_string(),
+        ];
+        if let Some(cid) = req.conversation_id.as_deref().filter(|s| !s.is_empty()) {
+            args.push("--conversation".to_string());
+            args.push(cid.to_string());
+        }
+        // Policy flags (unknown policy -> read-only sandbox/plan)
+        if req.policy_flags.is_empty() && req.policy == "read-only" {
+            args.push("--mode".to_string());
+            args.push("plan".to_string());
+            args.push("--sandbox".to_string());
+        } else {
+            args.extend(req.policy_flags.iter().cloned());
+        }
+        if let Some(m) = req
+            .model
+            .as_deref()
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+        {
+            args.push("--model".to_string());
+            args.push(m.to_string());
+        }
+        if let Some(eff) = req.effort.as_deref().filter(|s| !s.is_empty()) {
+            // Map spec "minimal" -> agy "low" if needed; agy supports none|low|medium|high|xhigh|max
+            let mapped = if eff == "minimal" { "low" } else { eff };
+            args.push("--effort".to_string());
+            args.push(mapped.to_string());
+        }
+        if let Some(ag) = req.agent.as_deref().filter(|s| !s.is_empty()) {
+            args.push("--agent".to_string());
+            args.push(ag.to_string());
+        }
+        args
+    }
+
+    /// Translate one NDJSON line from `agy -p --output-format stream-json` into Simple Harness events.
+    pub fn parse_stream_json_line(line: &str, seq: usize) -> Option<ParsedStreamLine> {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !trimmed.starts_with('{') {
+            return None;
+        }
+        let v: Value = serde_json::from_str(trimmed).ok()?;
+        let event = v.get("event").and_then(|e| e.as_str()).unwrap_or("");
+        let mut out = ParsedStreamLine::default();
+
+        if let Some(cid) = v.get("conversation_id").and_then(|c| c.as_str()) {
+            out.conversation_id = Some(cid.to_string());
+        }
+
+        match event {
+            "init" => {
+                let model = v["init"]["model"].as_str().unwrap_or("");
+                let cwd = v["init"]["cwd"].as_str().unwrap_or("");
+                out.events.push(json!({
+                    "id": format!("agy-init-{seq}"),
+                    "type": "session.start",
+                    "data": { "selectedModel": model, "cwd": cwd }
+                }));
+            }
+            "step_update" => {
+                let su = &v["step_update"];
+                if let Some(cid) = su.get("conversation_id").and_then(|c| c.as_str()) {
+                    out.conversation_id = Some(cid.to_string());
+                }
+                let step_idx = su.get("step_index").and_then(|s| s.as_u64()).unwrap_or(seq as u64);
+                let state = su.get("state").and_then(|s| s.as_str()).unwrap_or("");
+                let step_type = su.get("step_type").and_then(|s| s.as_str()).unwrap_or("");
+                let delta = su.get("text_delta").and_then(|s| s.as_str()).unwrap_or("");
+                let thinking = su.get("thinking_delta").and_then(|s| s.as_str()).unwrap_or("");
+
+                if step_type == "agent_response" {
+                    if !delta.is_empty() {
+                        out.events.push(json!({
+                            "id": format!("agy-delta-{step_idx}-{seq}"),
+                            "type": "assistant.message_delta",
+                            "ephemeral": true,
+                            "data": { "stepIndex": step_idx, "delta": delta }
+                        }));
+                    }
+                    if !thinking.is_empty() {
+                        out.events.push(json!({
+                            "id": format!("agy-think-{step_idx}-{seq}"),
+                            "type": "assistant.thought_delta",
+                            "ephemeral": true,
+                            "data": { "stepIndex": step_idx, "delta": thinking }
+                        }));
+                    }
+                    if state == "DONE" {
+                        if let Some(u) = su.get("usage").filter(|u| u.is_object()) {
+                            out.events.push(json!({
+                                "id": format!("agy-usage-{step_idx}"),
+                                "type": "session.usage_checkpoint",
+                                "data": normalize_usage(u)
+                            }));
+                        }
+                    }
+                } else if step_type.contains("tool") || su.get("tool_name").is_some() {
+                    let tname = su
+                        .get("tool_name")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or(step_type);
+                    let call_id = format!("agy-tool-{step_idx}");
+                    if state == "DONE" {
+                        out.events.push(json!({
+                            "id": format!("agy-tc-done-{step_idx}-{seq}"),
+                            "type": "tool.execution_complete",
+                            "data": {
+                                "toolCallId": call_id,
+                                "toolName": tname,
+                                "output": su.get("output").and_then(|s| s.as_str()).unwrap_or(delta),
+                                "ok": su.get("error").is_none()
+                            }
+                        }));
+                    } else {
+                        out.events.push(json!({
+                            "id": format!("agy-tc-start-{step_idx}"),
+                            "type": "tool.execution_start",
+                            "data": {
+                                "toolCallId": call_id,
+                                "toolName": tname,
+                                "arguments": su.get("arguments").map(|a| a.to_string()).unwrap_or_default()
+                            }
+                        }));
+                    }
+                }
+            }
+            "result" => {
+                let res = &v["result"];
+                if let Some(cid) = res.get("conversation_id").and_then(|c| c.as_str()) {
+                    out.conversation_id = Some(cid.to_string());
+                }
+                let status = res.get("status").and_then(|s| s.as_str()).unwrap_or("SUCCESS");
+                let response = res.get("response").and_then(|s| s.as_str()).unwrap_or("");
+                out.result_status = Some(status.to_string());
+                out.result_response = Some(response.to_string());
+                if let Some(u) = res.get("usage").filter(|u| u.is_object()) {
+                    let norm = normalize_usage(u);
+                    out.result_usage = Some(norm.clone());
+                    out.events.push(json!({
+                        "id": format!("agy-res-usage-{seq}"),
+                        "type": "session.usage_checkpoint",
+                        "data": norm
+                    }));
+                }
+                if status == "SUCCESS" && !response.is_empty() {
+                    out.events.push(json!({
+                        "id": format!("agy-final-{seq}"),
+                        "type": "assistant.message",
+                        "data": { "content": response }
+                    }));
+                } else if status != "SUCCESS" {
+                    let err_msg = res
+                        .get("error")
+                        .and_then(|e| e.as_str())
+                        .unwrap_or("Turn failed");
+                    out.events.push(json!({
+                        "id": format!("agy-err-{seq}"),
+                        "type": "session.error",
+                        "data": { "message": err_msg, "status": status }
+                    }));
+                }
+            }
+            _ => {}
+        }
+
+        Some(out)
     }
 
     pub fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
@@ -219,9 +416,48 @@ impl EngineBackend for AgyBackend {
     }
 }
 
+fn normalize_usage(u: &Value) -> Value {
+    json!({
+        "inputTokens": u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+        "outputTokens": u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+        "thinkingTokens": u.get("thinking_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+        "cacheReadTokens": u.get("cache_read_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+        "totalTokens": u.get("total_tokens").and_then(|v| v.as_u64()).unwrap_or(0)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eng_01_builds_agy_print_args_and_parses_stream_json() {
+        let argv = AgyBackend::build_print_args(&PrintTurnArgs {
+            prompt: "hello".into(),
+            conversation_id: Some("cid-123".into()),
+            policy: "allow-all".into(),
+            policy_flags: vec!["--dangerously-skip-permissions".into()],
+            model: Some("gemini-4-hydrogen-low".into()),
+            effort: Some("minimal".into()),
+            agent: Some("research".into()),
+        });
+        assert!(argv.contains(&"--output-format".to_string()));
+        assert!(argv.contains(&"stream-json".to_string()));
+        assert!(argv.contains(&"--conversation".to_string()));
+        assert!(argv.contains(&"cid-123".to_string()));
+        assert!(argv.contains(&"--dangerously-skip-permissions".to_string()));
+        assert!(argv.contains(&"--effort".to_string()));
+        assert!(argv.contains(&"low".to_string()));
+        assert!(argv.contains(&"--agent".to_string()));
+
+        let line = r#"{"event":"result","result":{"conversation_id":"773560af","status":"SUCCESS","response":"OK\n","usage":{"input_tokens":100,"output_tokens":2,"thinking_tokens":0,"cache_read_tokens":50,"total_tokens":102}}}"#;
+        let parsed = AgyBackend::parse_stream_json_line(line, 4).unwrap();
+        assert_eq!(parsed.conversation_id.as_deref(), Some("773560af"));
+        assert_eq!(parsed.result_status.as_deref(), Some("SUCCESS"));
+        assert_eq!(parsed.events.len(), 2);
+        assert_eq!(parsed.events[0]["data"]["cacheReadTokens"], 50);
+        assert_eq!(parsed.events[1]["type"], "assistant.message");
+    }
 
     #[test]
     fn prd_05_parses_agy_semver_models_and_usage() {

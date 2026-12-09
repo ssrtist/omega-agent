@@ -3,6 +3,9 @@
 pub mod config;
 pub mod core;
 pub mod engine;
+pub mod models;
+pub mod sessions;
+pub mod shellrun;
 pub mod titlebar;
 pub mod workspace;
 
@@ -249,14 +252,17 @@ async fn pty_list(webview: Webview) -> Result<Vec<Value>, String> {
 }
 
 #[tauri::command]
-async fn shell_run(webview: Webview, _args: Value) -> Result<Value, String> {
+async fn shell_run(app: AppHandle, webview: Webview, args: Value) -> Result<Value, String> {
     ensure_main_webview(&webview)?;
-    Err("shell_run will be implemented in Milestone 2".into())
+    tauri::async_runtime::spawn_blocking(move || shellrun::run_shell_command(app, args))
+        .await
+        .map_err(|e| format!("shell_run join error: {e}"))?
 }
 
 #[tauri::command]
-async fn shell_stop(webview: Webview, _run: String) -> Result<(), String> {
+async fn shell_stop(webview: Webview, run: String) -> Result<(), String> {
     ensure_main_webview(&webview)?;
+    shellrun::stop_run(&run);
     Ok(())
 }
 
@@ -409,6 +415,7 @@ pub fn run(workspace_arg: Option<String>) {
                     if let Some(state) = handle.try_state::<AppState>() {
                         state.core.shutdown();
                     }
+                    shellrun::shutdown_all();
                     remove_instance_if_ours(&ws_for_exit);
                 }
             });

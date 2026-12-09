@@ -1,20 +1,34 @@
 use crate::config::{
-    apply_set_config, default_workspace_root, expand_tilde, load_config_at, load_global_at,
-    load_workspace_at, save_global_at, save_workspace_at,
+    apply_set_config, atomic_write_json, default_workspace_root, expand_tilde, load_config_at,
+    load_global_at, load_workspace_at, save_global_at, save_workspace_at,
 };
-use crate::engine::agy::AgyBackend;
+use crate::engine::agy::{AgyBackend, PrintTurnArgs};
 use crate::engine::{EngineBackend, EngineResolveInfo};
-use crate::workspace::{
-    ensure_item_folder, load_mru, now_epoch_ms, workspace_name,
-};
+use crate::models::{effective_model, get_or_refresh_models, is_valid_agent_name, models_to_json};
+use crate::sessions;
+use crate::shellrun::{kill_tree, valid_shell_key};
+use crate::workspace::{ensure_item_folder, load_mru, now_epoch_ms, workspace_name};
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::Cell;
-use std::fs;
-use std::io::Write;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+use uuid::Uuid;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 thread_local! {
     static CALL_BUDGET_SECS: Cell<u64> = const { Cell::new(90) };
@@ -38,12 +52,45 @@ pub fn with_budget<T>(secs: u64, f: impl FnOnce() -> T) -> T {
 
 pub type EmitFn = Arc<dyn Fn(Value) + Send + Sync>;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TurnReq {
+    pub prompt: String,
+    pub policy: String,
+    pub model: String,
+    pub cwd: String,
+    pub name: String,
+    pub is_new: bool,
+    pub engine: bool,
+    pub now: bool,
+    pub ask: String,
+    #[serde(rename = "askTimeout")]
+    pub ask_timeout: u64,
+    pub acp: bool,
+    pub agent: String,
+    pub effort: String,
+    pub context: String,
+    pub conversation_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RunningTurn {
+    pub pid: u32,
+    pub steered: bool,
+    pub cancelled_by_user: bool,
+    pub conversation_id: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Inner {
     pub close_acked: bool,
     pub closing: bool,
-    pub running_turns: usize,
-    pub queued_turns: usize,
+    pub running: HashMap<String, RunningTurn>,
+    pub queues: HashMap<String, VecDeque<TurnReq>>,
+    pub qver: HashMap<String, u64>,
+    pub red_sessions: HashSet<String>,
+    pub hold_bypass: HashSet<String>,
+    pub held_sessions: HashSet<String>,
+    pub session_conv_ids: HashMap<String, String>,
     pub acp_cap: u32,
     pub context_policy: Value,
 }
@@ -72,6 +119,7 @@ impl Core {
         let _ = fs::create_dir_all(sh_home.join("attachments"));
         let _ = fs::create_dir_all(sh_home.join("cache").join("work"));
         let _ = fs::create_dir_all(sh_home.join("logs"));
+        let _ = fs::create_dir_all(sh_home.join("shell"));
         let asks_dir = workspace.join(".simple-harness").join("asks");
         let _ = fs::create_dir_all(&asks_dir);
         let _ = fs::remove_file(asks_dir.join("closed"));
@@ -105,7 +153,7 @@ impl Core {
     pub fn idle_for_close(&self) -> bool {
         self.inner
             .lock()
-            .map(|g| g.running_turns == 0 && g.queued_turns == 0)
+            .map(|g| g.running.is_empty() && g.queues.values().all(|q| q.is_empty()))
             .unwrap_or(true)
     }
 
@@ -115,8 +163,362 @@ impl Core {
         }
     }
 
+    fn queue_snapshot_locked(g: &Inner, id: &str) -> Value {
+        let items: Vec<&TurnReq> = g
+            .queues
+            .get(id)
+            .map(|q| q.iter().collect())
+            .unwrap_or_default();
+        let ver = g.qver.get(id).copied().unwrap_or(0);
+        let running = g.running.contains_key(id);
+        let held = g.held_sessions.contains(id);
+        json!({
+            "id": id,
+            "items": items,
+            "version": ver,
+            "running": running,
+            "held": held
+        })
+    }
+
+    fn max_concurrent(&self) -> usize {
+        self.config
+            .get("maxConcurrent")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(4)
+            .max(1) as usize
+    }
+
+    fn policy_flags(&self, policy: &str) -> Vec<String> {
+        let policies = self.config.get("policies").and_then(|v| v.as_object());
+        if let Some(arr) = policies
+            .and_then(|m| m.get(policy))
+            .and_then(|v| v.as_array())
+        {
+            return arr
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect();
+        }
+        // Unknown policy defaults to read-only (03 §4.2)
+        vec!["--mode".into(), "plan".into(), "--sandbox".into()]
+    }
+
+    /// Start next eligible queued turns up to `maxConcurrent` (03 §4.1).
+    pub fn kick(self: &Arc<Self>) {
+        let mut to_start: Vec<(String, TurnReq)> = Vec::new();
+        let mut emit_after: Vec<Value> = Vec::new();
+        let max_c = self.max_concurrent();
+
+        {
+            let Ok(mut g) = self.inner.lock() else {
+                return;
+            };
+            if g.closing {
+                return;
+            }
+            let session_ids: Vec<String> = g.queues.keys().cloned().collect();
+            for sid in session_ids {
+                if g.running.len() >= max_c {
+                    break;
+                }
+                if g.running.contains_key(&sid) {
+                    continue;
+                }
+                let Some(front) = g.queues.get(&sid).and_then(|q| q.front()) else {
+                    continue;
+                };
+                if g.red_sessions.contains(&sid) && !front.now && !g.hold_bypass.contains(&sid) {
+                    if g.held_sessions.insert(sid.clone()) {
+                        emit_after.push(json!({ "kind": "hold", "id": sid }));
+                    }
+                    continue;
+                }
+                let Some(mut req) = g.queues.get_mut(&sid).and_then(|q| q.pop_front()) else {
+                    continue;
+                };
+                g.held_sessions.remove(&sid);
+                let v = g.qver.entry(sid.clone()).or_insert(0);
+                *v += 1;
+
+                // Attach known Antigravity conversation ID for follow-up turns
+                if req.conversation_id.is_none() {
+                    if let Some(cid) = g.session_conv_ids.get(&sid) {
+                        req.conversation_id = Some(cid.clone());
+                    } else if !req.is_new && sessions::transcript_path(&sid).is_file() {
+                        req.conversation_id = Some(sid.clone());
+                    }
+                }
+
+                g.running.insert(
+                    sid.clone(),
+                    RunningTurn {
+                        pid: 0,
+                        steered: false,
+                        cancelled_by_user: false,
+                        conversation_id: req.conversation_id.clone(),
+                    },
+                );
+                emit_after.push(json!({
+                    "kind": "queue",
+                    "id": sid,
+                    "queue": Self::queue_snapshot_locked(&g, &sid)
+                }));
+                to_start.push((sid, req));
+            }
+        }
+
+        for ev in emit_after {
+            self.emit_event(ev);
+        }
+
+        for (sid, req) in to_start {
+            let core_arc = Arc::clone(self);
+            std::thread::spawn(move || {
+                core_arc.run_turn_agy_p(sid, req);
+            });
+        }
+    }
+
+    fn run_turn_agy_p(self: Arc<Self>, sid: String, req: TurnReq) {
+        let exe = self.engine_info.path.clone();
+        let policy_flags = self.policy_flags(&req.policy);
+        let models_cache = get_or_refresh_models(&self.sh_home, &self.config, self.engine.as_ref(), false);
+        let (eff_model, fell_back) = effective_model(Some(&req.model), req.is_new, &models_cache);
+        if fell_back {
+            self.emit_event(json!({
+                "kind": "model-fallback",
+                "model": req.model,
+                "where": "turn",
+                "id": sid
+            }));
+        }
+
+        let argv = AgyBackend::build_print_args(&PrintTurnArgs {
+            prompt: req.prompt.clone(),
+            conversation_id: req.conversation_id.clone(),
+            policy: req.policy.clone(),
+            policy_flags,
+            model: eff_model,
+            effort: if req.effort.is_empty() {
+                None
+            } else {
+                Some(req.effort.clone())
+            },
+            agent: if req.agent.is_empty() || !is_valid_agent_name(&req.agent) {
+                None
+            } else {
+                Some(req.agent.clone())
+            },
+        });
+
+        let cwd = if !req.cwd.is_empty() && Path::new(&req.cwd).is_dir() {
+            PathBuf::from(&req.cwd)
+        } else if self.workspace.is_dir() {
+            self.workspace.clone()
+        } else {
+            crate::config::user_home()
+        };
+
+        let stamp = now_epoch_ms();
+        let out_path = self.sh_home.join("turns").join(format!("{sid}-{stamp}.out.jsonl"));
+        let err_path = self.sh_home.join("turns").join(format!("{sid}-{stamp}.err.log"));
+
+        let out_file = match File::create(&out_path) {
+            Ok(f) => f,
+            Err(e) => {
+                self.finish_turn(&sid, -1, None, format!("create turn log failed: {e}"), None);
+                return;
+            }
+        };
+        let err_file = match File::create(&err_path) {
+            Ok(f) => f,
+            Err(e) => {
+                self.finish_turn(&sid, -1, None, format!("create err log failed: {e}"), None);
+                return;
+            }
+        };
+
+        let mut cmd = Command::new(&exe);
+        cmd.args(&argv)
+            .current_dir(&cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(out_file))
+            .stderr(Stdio::from(err_file))
+            .env("SH_SESSION_ID", &sid)
+            .env("SH_ASK_DIR", self.workspace.join(".simple-harness").join("asks"))
+            .env("SH_ASK_MODE", &req.ask)
+            .env("SH_ASK_TIMEOUT", req.ask_timeout.to_string());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                self.finish_turn(
+                    &sid,
+                    -1,
+                    None,
+                    format!("Could not start Antigravity CLI ({exe}): {e}"),
+                    None,
+                );
+                return;
+            }
+        };
+
+        let pid = child.id();
+        if let Ok(mut g) = self.inner.lock() {
+            if let Some(rt) = g.running.get_mut(&sid) {
+                rt.pid = pid;
+            }
+        }
+
+        let prompt_preview: String = req.prompt.chars().take(200).collect();
+        self.emit_event(json!({
+            "kind": "start",
+            "id": sid,
+            "pid": pid,
+            "policy": req.policy,
+            "cwd": cwd.to_string_lossy().to_string(),
+            "prompt": prompt_preview,
+            "engine": "p"
+        }));
+
+        // Tail stdout file every 80 ms (03 §4.2)
+        let mut read_offset: u64 = 0;
+        let mut seq: usize = 0;
+        let mut last_usage: Option<Value> = None;
+        let mut learned_cid: Option<String> = req.conversation_id.clone();
+
+        let exit_code: i32 = loop {
+            self.tail_out_file(&sid, &out_path, &mut read_offset, &mut seq, &mut last_usage, &mut learned_cid);
+            match child.try_wait() {
+                Ok(Some(status)) => break status.code().unwrap_or(-1),
+                Ok(None) => std::thread::sleep(Duration::from_millis(80)),
+                Err(_) => break -1,
+            }
+        };
+
+        // Final drain after exit
+        self.tail_out_file(&sid, &out_path, &mut read_offset, &mut seq, &mut last_usage, &mut learned_cid);
+
+        let stderr_tail = fs::read_to_string(&err_path)
+            .ok()
+            .map(|s| {
+                let chars: Vec<char> = s.chars().collect();
+                if chars.len() > 2000 {
+                    chars[chars.len() - 2000..].iter().collect()
+                } else {
+                    s
+                }
+            })
+            .unwrap_or_default();
+
+        self.finish_turn(&sid, exit_code, last_usage, stderr_tail, learned_cid);
+    }
+
+    fn tail_out_file(
+        &self,
+        sid: &str,
+        out_path: &Path,
+        offset: &mut u64,
+        seq: &mut usize,
+        last_usage: &mut Option<Value>,
+        learned_cid: &mut Option<String>,
+    ) {
+        let Ok(mut f) = File::open(out_path) else {
+            return;
+        };
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if len <= *offset {
+            return;
+        }
+        if f.seek(SeekFrom::Start(*offset)).is_err() {
+            return;
+        }
+        let mut buf = Vec::new();
+        if f.read_to_end(&mut buf).is_err() || buf.is_empty() {
+            return;
+        }
+        let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else {
+            return;
+        };
+        *offset += (last_nl + 1) as u64;
+        let chunk = String::from_utf8_lossy(&buf[..=last_nl]);
+        let mut batch = Vec::new();
+
+        for line in chunk.lines() {
+            *seq += 1;
+            if let Some(parsed) = AgyBackend::parse_stream_json_line(line, *seq) {
+                if let Some(cid) = parsed.conversation_id {
+                    if learned_cid.as_deref() != Some(cid.as_str()) {
+                        *learned_cid = Some(cid.clone());
+                        if let Ok(mut g) = self.inner.lock() {
+                            g.session_conv_ids.insert(sid.to_string(), cid.clone());
+                            if let Some(rt) = g.running.get_mut(sid) {
+                                rt.conversation_id = Some(cid);
+                            }
+                        }
+                    }
+                }
+                if let Some(u) = parsed.result_usage {
+                    *last_usage = Some(u);
+                }
+                batch.extend(parsed.events);
+            }
+        }
+
+        if !batch.is_empty() {
+            self.emit_event(json!({
+                "kind": "stream",
+                "id": sid,
+                "conversationId": learned_cid,
+                "events": batch
+            }));
+        }
+    }
+
+    fn finish_turn(
+        self: &Arc<Self>,
+        sid: &str,
+        exit_code: i32,
+        usage: Option<Value>,
+        stderr: String,
+        learned_cid: Option<String>,
+    ) {
+        let (steered, cancelled_by_user, q_snap) = {
+            let Ok(mut g) = self.inner.lock() else {
+                return;
+            };
+            let rt = g.running.remove(sid);
+            g.hold_bypass.remove(sid);
+            let steered = rt.as_ref().is_some_and(|r| r.steered);
+            let cancelled = rt.as_ref().is_some_and(|r| r.cancelled_by_user);
+            let q = Self::queue_snapshot_locked(&g, sid);
+            (steered, cancelled, q)
+        };
+
+        self.emit_event(json!({
+            "kind": "end",
+            "id": sid,
+            "conversationId": learned_cid,
+            "exitCode": exit_code,
+            "usage": usage,
+            "stderr": if steered || cancelled_by_user { String::new() } else { stderr },
+            "steered": steered,
+            "cancelled": cancelled_by_user
+        }));
+        self.emit_event(json!({
+            "kind": "queue",
+            "id": sid,
+            "queue": q_snap
+        }));
+
+        self.kick();
+    }
+
     /// Single generic `call(cmd, args)` IPC dispatcher (03 §3.2, §3.3).
-    pub fn dispatch(&self, cmd: &str, args: Value) -> Result<Value, String> {
+    pub fn dispatch(self: &Arc<Self>, cmd: &str, args: Value) -> Result<Value, String> {
         let budget = match cmd {
             "doctor_run" | "update_check" | "update_install" | "skill_install" => 600,
             _ => 90,
@@ -124,7 +526,7 @@ impl Core {
         with_budget(budget, || self.dispatch_inner(cmd, args))
     }
 
-    fn dispatch_inner(&self, cmd: &str, args: Value) -> Result<Value, String> {
+    fn dispatch_inner(self: &Arc<Self>, cmd: &str, args: Value) -> Result<Value, String> {
         match cmd {
             "get_config" => {
                 let ws_state = load_workspace_at(&self.workspace);
@@ -195,7 +597,7 @@ impl Core {
                 if let Some(obj) = cfg.as_object_mut() {
                     obj.insert("defaultWorkspaceRoot".into(), json!(val));
                 }
-                crate::config::atomic_write_json(&self.sh_home.join("config.json"), &cfg)?;
+                atomic_write_json(&self.sh_home.join("config.json"), &cfg)?;
                 Ok(json!({ "saved": true, "defaultWorkspaceRoot": val }))
             }
             "open_workspace" => {
@@ -247,10 +649,7 @@ impl Core {
                     .get("key")
                     .and_then(|v| v.as_str())
                     .ok_or("missing key")?;
-                let title = args
-                    .get("title")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(key);
+                let title = args.get("title").and_then(|v| v.as_str()).unwrap_or(key);
                 let path = ensure_item_folder(&self.workspace, type_id, key, title)?;
                 Ok(json!({ "path": path.to_string_lossy().to_string() }))
             }
@@ -361,16 +760,464 @@ impl Core {
                 }
                 Ok(json!({ "closing": on, "asksClosed": asks_closed }))
             }
-            "runtime" => {
-                let max_c = self
-                    .config
-                    .get("maxConcurrent")
+            // ---- Sessions / Turns / Queue (M2) ----
+            "list_sessions" => {
+                let limit = args
+                    .get("limit")
                     .and_then(|v| v.as_u64())
-                    .unwrap_or(4);
+                    .map(|n| n as usize)
+                    .unwrap_or_else(|| {
+                        self.config
+                            .get("sessionListLimit")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(150) as usize
+                    });
+                let query = args.get("query").and_then(|v| v.as_str());
+                let global = load_global_at(&self.sh_home);
+                let global_meta = global.get("meta").cloned().unwrap_or_else(|| json!({}));
+                let mut pinned: HashSet<String> = global
+                    .get("pinnedSessions")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
+                if let Some(extra) = args.get("ids").and_then(|v| v.as_array()) {
+                    for v in extra {
+                        if let Some(s) = v.as_str() {
+                            pinned.insert(s.to_string());
+                        }
+                    }
+                }
+                let (running_ids, queued_counts) = {
+                    let g = self.inner.lock().map_err(|_| "lock poisoned")?;
+                    let r: HashSet<String> = g.running.keys().cloned().collect();
+                    let q: HashMap<String, usize> = g
+                        .queues
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.len()))
+                        .collect();
+                    (r, q)
+                };
+                Ok(sessions::list_sessions(
+                    &self.config,
+                    &global_meta,
+                    &running_ids,
+                    &queued_counts,
+                    limit,
+                    &pinned,
+                    query,
+                ))
+            }
+            "read_events" => {
+                let id = args
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing session id")?;
+                let offset = args.get("offset").and_then(|v| v.as_u64());
+                let before = args.get("before").and_then(|v| v.as_u64());
+                let max_bytes = args.get("maxBytes").and_then(|v| v.as_u64());
+                let real_id = self
+                    .inner
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.session_conv_ids.get(id).cloned())
+                    .unwrap_or_else(|| id.to_string());
+                Ok(sessions::read_events(&real_id, offset, before, max_bytes))
+            }
+            "search_sessions" => {
+                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                let role = args.get("role").and_then(|v| v.as_str());
+                let max_sessions = args
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(20) as usize;
+                let global = load_global_at(&self.sh_home);
+                let global_meta = global.get("meta").cloned().unwrap_or_else(|| json!({}));
+                let hits = sessions::search_sessions(query, role, &global_meta, max_sessions);
+                serde_json::to_value(hits).map_err(|e| e.to_string())
+            }
+            "send_prompt" => {
+                let prompt = args
+                    .get("prompt")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing prompt")?
+                    .to_string();
+                let explicit_id = args
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string());
+                let is_new = explicit_id.is_none();
+                let sid = explicit_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+                let policy = args
+                    .get("policy")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_else(|| {
+                        self.config
+                            .get("defaultPolicy")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("allow-all")
+                    })
+                    .to_string();
+                let model = args
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("auto")
+                    .to_string();
+                let cwd = args
+                    .get("cwd")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| self.workspace.to_string_lossy().to_string());
+                let name = args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .replace('"', "'")
+                    .chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect::<String>();
+                let agent = args
+                    .get("agent")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let effort = args
+                    .get("effort")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let req = TurnReq {
+                    prompt,
+                    policy,
+                    model,
+                    cwd,
+                    name,
+                    is_new,
+                    engine: args.get("engine").and_then(|v| v.as_bool()).unwrap_or(true),
+                    now: args.get("now").and_then(|v| v.as_bool()).unwrap_or(true),
+                    ask: args
+                        .get("ask")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("on")
+                        .to_string(),
+                    ask_timeout: args
+                        .get("askTimeout")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(1800)
+                        .max(5),
+                    acp: args.get("acp").and_then(|v| v.as_bool()).unwrap_or(false),
+                    agent,
+                    effort,
+                    context: args
+                        .get("context")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("long")
+                        .to_string(),
+                    conversation_id: args
+                        .get("conversationId")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                };
+
+                let (position, q_snap) = {
+                    let mut g = self.inner.lock().map_err(|_| "lock poisoned")?;
+                    let q = g.queues.entry(sid.clone()).or_default();
+                    q.push_back(req);
+                    let pos = q.len();
+                    let v = g.qver.entry(sid.clone()).or_insert(0);
+                    *v += 1;
+                    let snap = Self::queue_snapshot_locked(&g, &sid);
+                    (pos, snap)
+                };
+
+                self.emit_event(json!({ "kind": "queue", "id": sid, "queue": q_snap }));
+                self.emit_event(json!({ "kind": "queued", "id": sid, "position": position }));
+                self.kick();
+
+                Ok(json!({ "id": sid, "position": position }))
+            }
+            "cancel_turn" => {
+                let id = args
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing session id")?;
+                let pid = {
+                    let mut g = self.inner.lock().map_err(|_| "lock poisoned")?;
+                    if let Some(rt) = g.running.get_mut(id) {
+                        rt.cancelled_by_user = true;
+                        Some(rt.pid)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(p) = pid.filter(|&p| p > 0) {
+                    kill_tree(p);
+                }
+                Ok(json!({ "cancelled": pid.is_some() }))
+            }
+            "steer_turn" => {
+                let id = args
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing session id")?;
+                let text = args
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing steer text")?;
+                let step = args.get("step").and_then(|v| v.as_u64()).unwrap_or(1);
+                let recover = args.get("recover").and_then(|v| v.as_str()).unwrap_or("");
+
+                let mut steer_prompt = format!(
+                    "Correction to my previous request (the turn was stopped after step {step}): {text}. Continue from where you were."
+                );
+                if !recover.is_empty() {
+                    steer_prompt.push_str("\n\n");
+                    steer_prompt.push_str(recover);
+                }
+
+                let (pid_to_kill, q_snap) = {
+                    let mut g = self.inner.lock().map_err(|_| "lock poisoned")?;
+                    let Some(rt) = g.running.get_mut(id) else {
+                        return Ok(json!({ "sent": false, "reason": "no turn running" }));
+                    };
+                    rt.steered = true;
+                    let pid = rt.pid;
+                    let cid = rt.conversation_id.clone();
+                    let req = TurnReq {
+                        prompt: steer_prompt,
+                        policy: self
+                            .config
+                            .get("defaultPolicy")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("allow-all")
+                            .to_string(),
+                        model: "auto".to_string(),
+                        cwd: self.workspace.to_string_lossy().to_string(),
+                        name: String::new(),
+                        is_new: false,
+                        engine: true,
+                        now: true,
+                        ask: "on".to_string(),
+                        ask_timeout: 1800,
+                        acp: false,
+                        agent: String::new(),
+                        effort: String::new(),
+                        context: "long".to_string(),
+                        conversation_id: cid,
+                    };
+                    g.queues.entry(id.to_string()).or_default().push_front(req);
+                    let v = g.qver.entry(id.to_string()).or_insert(0);
+                    *v += 1;
+                    (pid, Self::queue_snapshot_locked(&g, id))
+                };
+
+                self.emit_event(json!({ "kind": "steer", "id": id, "engine": "p" }));
+                self.emit_event(json!({ "kind": "queue", "id": id, "queue": q_snap }));
+                if pid_to_kill > 0 {
+                    kill_tree(pid_to_kill);
+                }
+                Ok(json!({ "sent": true, "engine": "p" }))
+            }
+            "turn_alive" => {
+                let id = args
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing session id")?;
                 let g = self.inner.lock().map_err(|_| "lock poisoned")?;
+                let pids: Vec<u32> = g
+                    .running
+                    .get(id)
+                    .map(|r| if r.pid > 0 { vec![r.pid] } else { vec![] })
+                    .unwrap_or_default();
                 Ok(json!({
-                    "running": g.running_turns,
-                    "queues": {},
+                    "running": g.running.contains_key(id),
+                    "pids": pids
+                }))
+            }
+            "get_queue" => {
+                let id = args
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing session id")?;
+                let g = self.inner.lock().map_err(|_| "lock poisoned")?;
+                Ok(Self::queue_snapshot_locked(&g, id))
+            }
+            "set_queue" => {
+                let id = args
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing session id")?;
+                let version = args
+                    .get("version")
+                    .and_then(|v| v.as_u64())
+                    .ok_or("missing version")?;
+                let items: Vec<TurnReq> = serde_json::from_value(
+                    args.get("items").cloned().unwrap_or_else(|| json!([])),
+                )
+                .map_err(|e| format!("invalid queue items: {e}"))?;
+
+                let snap = {
+                    let mut g = self.inner.lock().map_err(|_| "lock poisoned")?;
+                    let cur_v = g.qver.get(id).copied().unwrap_or(0);
+                    if cur_v != version {
+                        return Err("the queue changed while you were editing it".into());
+                    }
+                    g.queues.insert(id.to_string(), VecDeque::from(items));
+                    g.qver.insert(id.to_string(), cur_v + 1);
+                    Self::queue_snapshot_locked(&g, id)
+                };
+                self.emit_event(json!({ "kind": "queue", "id": id, "queue": snap }));
+                Ok(snap)
+            }
+            "clear_queue" => {
+                let id = args
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing session id")?;
+                let snap = {
+                    let mut g = self.inner.lock().map_err(|_| "lock poisoned")?;
+                    g.queues.remove(id);
+                    let v = g.qver.entry(id.to_string()).or_insert(0);
+                    *v += 1;
+                    Self::queue_snapshot_locked(&g, id)
+                };
+                self.emit_event(json!({ "kind": "queue", "id": id, "queue": snap }));
+                Ok(snap)
+            }
+            "move_queue" => {
+                let from = args.get("from").and_then(|v| v.as_str()).ok_or("missing from")?;
+                let to = args.get("to").and_then(|v| v.as_str()).ok_or("missing to")?;
+                let (s_from, s_to) = {
+                    let mut g = self.inner.lock().map_err(|_| "lock poisoned")?;
+                    let moved = g.queues.remove(from).unwrap_or_default();
+                    g.queues.entry(to.to_string()).or_default().extend(moved);
+                    *g.qver.entry(from.to_string()).or_insert(0) += 1;
+                    *g.qver.entry(to.to_string()).or_insert(0) += 1;
+                    (
+                        Self::queue_snapshot_locked(&g, from),
+                        Self::queue_snapshot_locked(&g, to),
+                    )
+                };
+                self.emit_event(json!({ "kind": "queue", "id": from, "queue": s_from }));
+                self.emit_event(json!({ "kind": "queue", "id": to, "queue": s_to }));
+                self.kick();
+                Ok(json!({ "moved": true }))
+            }
+            "release_hold" => {
+                let id = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
+                if let Ok(mut g) = self.inner.lock() {
+                    g.hold_bypass.insert(id.to_string());
+                    g.held_sessions.remove(id);
+                }
+                self.kick();
+                Ok(json!({ "released": true }))
+            }
+            "context_mark" => {
+                let id = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
+                let red = args.get("red").and_then(|v| v.as_bool()).unwrap_or(false);
+                if let Ok(mut g) = self.inner.lock() {
+                    if red {
+                        g.red_sessions.insert(id.to_string());
+                    } else {
+                        g.red_sessions.remove(id);
+                        g.held_sessions.remove(id);
+                    }
+                }
+                if !red {
+                    self.kick();
+                }
+                Ok(json!({ "red": red }))
+            }
+            "shell_blocks_get" => {
+                let key = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
+                if !valid_shell_key(key) {
+                    return Err("invalid shell block key".into());
+                }
+                let path = self.sh_home.join("shell").join(format!("{key}.json"));
+                let blocks = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .unwrap_or_else(|| json!([]));
+                Ok(blocks)
+            }
+            "shell_blocks_save" => {
+                let key = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
+                if !valid_shell_key(key) {
+                    return Err("invalid shell block key".into());
+                }
+                let mut blocks = args
+                    .get("blocks")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                if blocks.len() > 50 {
+                    let start = blocks.len() - 50;
+                    blocks = blocks[start..].to_vec();
+                }
+                // Cap per-block output at 64 KB (CNV-12)
+                for blk in &mut blocks {
+                    if let Some(out) = blk.get("output").and_then(|v| v.as_str()) {
+                        if out.len() > 65_536 {
+                            let clipped: String = out.chars().take(65_536).collect();
+                            blk["output"] = Value::String(clipped);
+                            blk["truncated"] = Value::Bool(true);
+                        }
+                    }
+                }
+                let path = self.sh_home.join("shell").join(format!("{key}.json"));
+                atomic_write_json(&path, &Value::Array(blocks))?;
+                Ok(json!({ "saved": true }))
+            }
+            "save_attachment" => {
+                let name = args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("attachment.bin");
+                let data_b64 = args
+                    .get("dataBase64")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing dataBase64")?;
+                let bytes = B64
+                    .decode(data_b64)
+                    .map_err(|e| format!("invalid base64: {e}"))?;
+                let safe_name: String = name
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .take(80)
+                    .collect();
+                let dest = self
+                    .sh_home
+                    .join("attachments")
+                    .join(format!("{}-{safe_name}", now_epoch_ms()));
+                fs::write(&dest, &bytes).map_err(|e| format!("write attachment: {e}"))?;
+                Ok(json!({
+                    "path": dest.to_string_lossy().to_string(),
+                    "size": bytes.len()
+                }))
+            }
+            "runtime" => {
+                let max_c = self.max_concurrent();
+                let g = self.inner.lock().map_err(|_| "lock poisoned")?;
+                let mut q_previews = serde_json::Map::new();
+                for (k, q) in &g.queues {
+                    if !q.is_empty() {
+                        let arr: Vec<Value> = q
+                            .iter()
+                            .map(|r| Value::String(r.prompt.chars().take(120).collect()))
+                            .collect();
+                        q_previews.insert(k.clone(), Value::Array(arr));
+                    }
+                }
+                Ok(json!({
+                    "running": g.running.len(),
+                    "queues": q_previews,
                     "maxConcurrent": max_c
                 }))
             }
@@ -390,7 +1237,7 @@ impl Core {
                 Ok(json!({
                     "cap": g.acp_cap,
                     "hosts": [],
-                    "runningTurns": g.running_turns,
+                    "runningTurns": g.running.len(),
                     "acpTurns": 0
                 }))
             }
@@ -403,14 +1250,26 @@ impl Core {
                 Ok(json!({ "ok": true }))
             }
             "context_usage" => Ok(json!({})),
-            "list_sessions" => Ok(json!({ "sessions": [], "total": 0 })),
             "list_asks" => Ok(json!([])),
             "perm_list" => Ok(json!([])),
-            "models_list" => Ok(json!({
-                "models": self.config.get("models").cloned().unwrap_or_else(|| json!(["", "auto"])),
-                "efforts": ["none", "low", "medium", "high", "xhigh", "max"],
-                "source": "default"
-            })),
+            "models_list" => {
+                let cache =
+                    get_or_refresh_models(&self.sh_home, &self.config, self.engine.as_ref(), false);
+                Ok(models_to_json(&cache))
+            }
+            "models_refresh" => {
+                let cache =
+                    get_or_refresh_models(&self.sh_home, &self.config, self.engine.as_ref(), true);
+                let val = models_to_json(&cache);
+                self.emit_event(json!({
+                    "kind": "models",
+                    "models": cache.models,
+                    "efforts": cache.efforts,
+                    "at": cache.at,
+                    "source": cache.source
+                }));
+                Ok(val)
+            }
             "work_types_list" => {
                 let global = load_global_at(&self.sh_home);
                 let mut list: Vec<Value> = global
@@ -489,16 +1348,15 @@ fn prune_connector_temps(connectors_dir: &Path, max_age: Duration) {
 mod tests {
     use super::*;
     use crate::config::default_config;
-    use uuid::Uuid;
 
-    fn make_core(tag: &str) -> (Core, PathBuf) {
+    fn make_core(tag: &str) -> (Arc<Core>, PathBuf) {
         let root = std::env::temp_dir().join(format!("sh-core-{tag}-{}", Uuid::new_v4()));
         let sh_home = root.join("home");
         let ws = root.join("ws");
         fs::create_dir_all(&sh_home).unwrap();
         fs::create_dir_all(&ws).unwrap();
         let emit: EmitFn = Arc::new(|_| {});
-        let core = Core::new(sh_home, ws, default_config(), emit);
+        let core = Arc::new(Core::new(sh_home, ws, default_config(), emit));
         (core, root)
     }
 
@@ -529,10 +1387,16 @@ mod tests {
         fs::create_dir_all(&asks).unwrap();
         fs::write(asks.join("closed"), b"1").unwrap();
 
-        let core = Core::new(sh_home.clone(), ws.clone(), default_config(), Arc::new(|_| {}));
+        let core = Arc::new(Core::new(
+            sh_home.clone(),
+            ws.clone(),
+            default_config(),
+            Arc::new(|_| {}),
+        ));
         assert!(sh_home.join("turns").is_dir());
         assert!(sh_home.join("attachments").is_dir());
         assert!(sh_home.join("cache").join("work").is_dir());
+        assert!(sh_home.join("shell").is_dir());
         assert!(!asks.join("closed").exists());
 
         let cfg = core.dispatch("get_config", json!({})).unwrap();
@@ -548,6 +1412,62 @@ mod tests {
         assert!(core.idle_for_close());
         core.dispatch("close_ack", json!({})).unwrap();
         assert!(core.is_close_acked());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn que_01_optimistic_queue_versioning_and_clear() {
+        let (core, root) = make_core("queue");
+        let q0 = core.dispatch("get_queue", json!({ "id": "s1" })).unwrap();
+        assert_eq!(q0["version"], 0);
+
+        let item = json!([{
+            "prompt": "first",
+            "policy": "allow-all",
+            "model": "auto",
+            "cwd": root.to_string_lossy(),
+            "name": "",
+            "is_new": false,
+            "engine": true,
+            "now": false,
+            "ask": "on",
+            "askTimeout": 1800,
+            "acp": false,
+            "agent": "",
+            "effort": "",
+            "context": "long"
+        }]);
+        let q1 = core
+            .dispatch("set_queue", json!({ "id": "s1", "version": 0, "items": item }))
+            .unwrap();
+        assert_eq!(q1["version"], 1);
+        assert_eq!(q1["items"].as_array().unwrap().len(), 1);
+
+        // Stale version fails optimistically
+        let stale = core.dispatch("set_queue", json!({ "id": "s1", "version": 0, "items": [] }));
+        assert!(stale.is_err());
+
+        let cleared = core.dispatch("clear_queue", json!({ "id": "s1" })).unwrap();
+        assert_eq!(cleared["items"].as_array().unwrap().len(), 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cnv_12_shell_blocks_persist_and_truncate_at_64kb() {
+        let (core, root) = make_core("shellblk");
+        let huge = "x".repeat(70_000);
+        core.dispatch(
+            "shell_blocks_save",
+            json!({ "id": "sess-12345", "blocks": [{ "cmd": "dir", "output": huge }] }),
+        )
+        .unwrap();
+        let loaded = core
+            .dispatch("shell_blocks_get", json!({ "id": "sess-12345" }))
+            .unwrap();
+        let arr = loaded.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["output"].as_str().unwrap().len(), 65_536);
+        assert_eq!(arr[0]["truncated"], true);
         let _ = fs::remove_dir_all(&root);
     }
 }

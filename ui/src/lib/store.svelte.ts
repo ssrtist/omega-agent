@@ -3,12 +3,17 @@ import {
   closeWindow,
   embedAction,
   listenSh,
+  listenShell,
   onCloseRequested,
   pickDialog,
   setNativeZoom,
   setTitlebarTheme,
+  shellRun,
+  shellStop,
+  type ShellEvent,
 } from './api.ts';
 import type { CommandContext } from './commands.ts';
+import { classifyError, type ClassifiedError } from './errors.ts';
 import {
   applyLayoutPreset,
   clampLeftWidth,
@@ -22,6 +27,18 @@ import {
   type LayoutHotkeyMemory,
   type LayoutPreset,
 } from './layout.ts';
+import {
+  exportConversationMarkdown,
+  foldEvents,
+  formatPromptWithChips,
+  type ContextChip,
+  type ConvEvent,
+  type ModelOption,
+  type QueueItem,
+  type QueueSnapshot,
+  type SessionInfo,
+  type ShellBlock,
+} from './model.ts';
 import {
   cycleActiveTab,
   filterRestorableTabs,
@@ -83,6 +100,58 @@ export interface ShowFlags {
   compactTools: boolean;
 }
 
+export interface SessionMeta {
+  hosted?: boolean;
+  policy?: 'read-only' | 'scoped' | 'allow-all';
+  model?: string;
+  effort?: string;
+  agent?: string;
+  cwd?: string;
+  name?: string;
+  engine?: 'acp' | 'p';
+  sentAt?: number;
+  conversationId?: string;
+}
+
+export interface ConvState {
+  events: ConvEvent[];
+  offset: number;
+  start: number;
+  size: number;
+  truncated: boolean;
+  streamingDelta: string;
+  lastEventAt: number;
+  error: ClassifiedError | null;
+  lastPrompt: string;
+}
+
+export interface SearchHit {
+  id: string;
+  name: string;
+  matches: { role: string; step: number; snippet: string; created_at: string }[];
+}
+
+export interface ToastNotice {
+  text: string;
+  severity: 'info' | 'ok' | 'warn' | 'error';
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
+function emptyConv(): ConvState {
+  return {
+    events: [],
+    offset: 0,
+    start: 0,
+    size: 0,
+    truncated: false,
+    streamingDelta: '',
+    lastEventAt: 0,
+    error: null,
+    lastPrompt: '',
+  };
+}
+
 class AppStore {
   ready = $state(false);
   showSplash = $state(true);
@@ -97,10 +166,18 @@ class AppStore {
   shHome = $state('~\\.simple-harness');
   workspace = $state('');
   workspaceName = $state('Simple Harness');
+  defaultCwd = $state('');
   maxConcurrent = $state(4);
   recentWorkspaces = $state<RecentWorkspace[]>([]);
+  folderPresets = $state<string[]>([]);
   updateUrl = $state('');
   reportIssueUrl = $state('');
+
+  // Models & efforts (ENG-14..16)
+  discoveredModels = $state<ModelOption[]>([
+    { id: 'auto', label: 'Auto (default)', group: 'top', price: '' },
+  ]);
+  efforts = $state<string[]>(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
   // Appearance & chrome (global.json)
   theme = $state<ThemeName>('classic');
@@ -113,6 +190,7 @@ class AppStore {
   uiMode = $state<UiMode>('simple');
   autoRead = $state(false);
   readingAloud = $state(false);
+  speakingMsgId = $state<string | null>(null);
   viewDefaults = $state<ShowFlags>({
     toolCalls: true,
     skillLoads: true,
@@ -134,10 +212,40 @@ class AppStore {
   rightTab = $state<RightTab>('artifacts');
   artifactsUnseen = $state(false);
   draggingSplitter = $state<'left' | 'right' | null>(null);
+  composerH = $state(0);
 
-  // Left pane search (kept per mode)
+  // Sessions & conversations (M2)
+  sessions = $state<SessionInfo[]>([]);
+  sessionsTotal = $state(0);
+  sessionLimit = $state(150);
+  pinnedSessions = $state<string[]>([]);
+  sessionMeta = $state<Record<string, SessionMeta>>({});
   sessionsQuery = $state('');
   workQuery = $state('');
+  searchHits = $state<SearchHit[]>([]);
+  searchingConversations = $state(false);
+  engineFilter = $state<'all' | 'p' | 'acp'>('all');
+
+  conversations = $state<Record<string, ConvState>>({});
+  queues = $state<Record<string, QueueSnapshot>>({});
+  shellBlocks = $state<Record<string, ShellBlock[]>>({});
+  promptHistory = $state<Record<string, string[]>>({});
+  composerChips = $state<Record<string, ContextChip[]>>({});
+  draftSettings = $state<
+    Record<
+      string,
+      {
+        cwd: string;
+        name: string;
+        nameEdited: boolean;
+        policy: 'read-only' | 'scoped' | 'allow-all';
+        model: string;
+        effort: string;
+        agent: string;
+        engine: 'acp' | 'p';
+      }
+    >
+  >({});
 
   // Tabs
   tabs = $state<WorkspaceTab[]>([]);
@@ -145,6 +253,12 @@ class AppStore {
   closedTabs = $state<WorkspaceTab[]>([]);
   selectedPolicy = $state<'read-only' | 'scoped' | 'allow-all'>('allow-all');
   selectedModel = $state('auto');
+  selectedEffort = $state('');
+  selectedAgent = $state('');
+  findOpen = $state(false);
+  findQuery = $state('');
+  startingDraftId = $state<string | null>(null);
+  lastEscAt = 0;
 
   // Menus, drawers, banners, dialogs
   fileMenuOpen = $state(false);
@@ -154,7 +268,7 @@ class AppStore {
   setupBannerVisible = $state(false);
   setupBannerMessage = $state('');
   modal = $state<ModalConfig | null>(null);
-  toastText = $state<string | null>(null);
+  toast = $state<ToastNotice | null>(null);
 
   // Attention / status counts
   runningClassic = $state(0);
@@ -180,11 +294,13 @@ class AppStore {
   private globalTimer: ReturnType<typeof setTimeout> | null = null;
   private workspaceTimer: ReturnType<typeof setTimeout> | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
   private hotkeyMem: LayoutHotkeyMemory = { lastPreset: null, lastAt: 0, prevPanes: null };
   private paneLastFocus = new Map<string, HTMLElement>();
   private stateFrozen = false;
   private rawGlobal: Record<string, unknown> = {};
   private rawWorkspace: Record<string, unknown> = {};
+  private shellRunToTab = new Map<string, string>();
 
   layout = $derived<ComputedLayout>(
     computeLayout(
@@ -205,6 +321,10 @@ class AppStore {
     this.activeTabId ? this.tabs.find((t) => t.id === this.activeTabId) ?? null : null,
   );
 
+  activeQueue = $derived<QueueSnapshot | null>(
+    this.activeTabId ? this.queues[this.activeTabId] ?? null : null,
+  );
+
   isMaximized = $derived(this.leftRail && this.rightCollapsed && this.maxPrev !== null);
 
   commandContext = $derived<CommandContext>({
@@ -212,7 +332,7 @@ class AppStore {
     theme: this.theme,
     hasActiveSession: this.activeTab?.kind === 'session',
     activeTurnRunning: Boolean(this.activeTab?.running),
-    queueLength: 0,
+    queueLength: this.activeQueue?.items.length ?? 0,
     hasReportIssueUrl: Boolean(this.reportIssueUrl),
     hasUpdateUrl: Boolean(this.updateUrl),
     signedIn: Boolean(this.accountLogin),
@@ -223,11 +343,14 @@ class AppStore {
   async init(): Promise<void> {
     try {
       const cfg = await call<Record<string, unknown>>('get_config');
-      const [glob, ws, mru, wts] = await Promise.all([
+      const [glob, ws, mru, wts, modelsRes] = await Promise.all([
         call<Record<string, unknown>>('get_global'),
         call<Record<string, unknown>>('get_workspace'),
         call<{ recent?: RecentWorkspace[] }>('list_workspaces').catch(() => ({ recent: [] })),
         call<WorkTypeSummary[]>('work_types_list').catch(() => []),
+        call<{ models?: ModelOption[]; efforts?: string[] }>('models_list').catch(
+          () => ({ models: [] as ModelOption[], efforts: [] as string[] }),
+        ),
       ]);
 
       this.rawGlobal = glob ?? {};
@@ -238,6 +361,7 @@ class AppStore {
       this.shHome = String(cfg.shHome ?? '~\\.simple-harness');
       this.workspace = String(cfg.workspace ?? '');
       this.workspaceName = String(cfg.workspaceName ?? 'Simple Harness');
+      this.defaultCwd = String(cfg.defaultCwd ?? this.workspace);
       this.maxConcurrent = Number(cfg.maxConcurrent ?? 4);
       this.updateUrl = String(cfg.updateUrl ?? '');
       const eng = (cfg.engine ?? {}) as Record<string, unknown>;
@@ -249,6 +373,13 @@ class AppStore {
           typeof eng.error === 'string'
             ? eng.error
             : 'Some core requirements are missing…';
+      }
+
+      if (Array.isArray(modelsRes?.models) && modelsRes.models.length > 0) {
+        this.discoveredModels = modelsRes.models;
+      }
+      if (Array.isArray(modelsRes?.efforts) && modelsRes.efforts.length > 0) {
+        this.efforts = modelsRes.efforts;
       }
 
       this.recentWorkspaces = Array.isArray(mru?.recent) ? mru.recent.slice(0, 8) : [];
@@ -274,6 +405,16 @@ class AppStore {
       if (glob.uiMode === 'simple' || glob.uiMode === 'power') {
         this.uiMode = glob.uiMode;
       }
+      if (typeof glob.composerH === 'number') this.composerH = glob.composerH;
+      if (Array.isArray(glob.pinnedSessions)) {
+        this.pinnedSessions = glob.pinnedSessions.filter((x): x is string => typeof x === 'string');
+      }
+      if (glob.meta && typeof glob.meta === 'object') {
+        this.sessionMeta = glob.meta as Record<string, SessionMeta>;
+      }
+      if (Array.isArray(glob.folderPresets)) {
+        this.folderPresets = glob.folderPresets.filter((x): x is string => typeof x === 'string');
+      }
       if (glob.viewDefaults && typeof glob.viewDefaults === 'object') {
         this.viewDefaults = {
           ...this.viewDefaults,
@@ -285,7 +426,7 @@ class AppStore {
         this.reportIssueUrl = extras.reportIssueUrl;
       }
 
-      // Restore workspace state (WIN-13: right pane always starts collapsed; only session/terminal/edited drafts restore)
+      // Restore workspace state (WIN-13)
       const widths = ws.widths as { left?: number; right?: number } | undefined;
       if (widths?.left) this.leftWidth = widths.left;
       if (widths?.right) this.rightWidth = widths.right;
@@ -312,10 +453,25 @@ class AppStore {
         }
       });
 
+      await listenShell((ev) => {
+        this.onShellEvent(ev);
+      });
+
       await onCloseRequested(async (ev) => {
         ev.preventDefault();
         await this.requestClose('close');
       });
+
+      await this.refreshSessions();
+      if (this.activeTab?.kind === 'session') {
+        await this.loadSessionData(this.activeTab.id);
+      }
+
+      // Periodic sessions refresh (30 s, paused when hidden)
+      this.pollTimer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        this.refreshSessions();
+      }, 30_000);
 
       this.ready = true;
       setTimeout(() => {
@@ -328,9 +484,596 @@ class AppStore {
   }
 
   onBackendEvent(ev: { kind: string; [key: string]: unknown }): void {
-    if (ev.kind === 'link-offer' && typeof ev.url === 'string') {
-      this.showToast(`Blocked navigation to ${ev.url}`);
+    const sid = typeof ev.id === 'string' ? ev.id : '';
+    switch (ev.kind) {
+      case 'link-offer':
+        if (typeof ev.url === 'string') {
+          this.showToast(`Blocked navigation to ${ev.url}`, 'warn');
+        }
+        break;
+      case 'start': {
+        this.runningClassic += 1;
+        this.tabs = this.tabs.map((t) =>
+          t.id === sid ? { ...t, running: true, failed: false, cancelled: false } : t,
+        );
+        const conv = this.ensureConv(sid);
+        conv.streamingDelta = '';
+        conv.error = null;
+        conv.lastEventAt = Date.now();
+        this.conversations = { ...this.conversations, [sid]: { ...conv } };
+        break;
+      }
+      case 'stream': {
+        const events = Array.isArray(ev.events) ? (ev.events as ConvEvent[]) : [];
+        const convId = typeof ev.conversationId === 'string' ? ev.conversationId : undefined;
+        if (convId && sid) {
+          this.sessionMeta = {
+            ...this.sessionMeta,
+            [sid]: { ...(this.sessionMeta[sid] ?? {}), conversationId: convId, hosted: true },
+          };
+          this.scheduleSaveGlobal();
+        }
+        const conv = this.ensureConv(sid);
+        let delta = conv.streamingDelta;
+        const nextEvents = [...conv.events];
+        for (const item of events) {
+          if (item.type === 'assistant.message_delta') {
+            delta += String(item.data?.delta ?? '');
+          } else {
+            if (item.type === 'assistant.message') {
+              delta = '';
+            }
+            nextEvents.push(item);
+          }
+        }
+        this.conversations = {
+          ...this.conversations,
+          [sid]: {
+            ...conv,
+            events: nextEvents,
+            streamingDelta: delta,
+            lastEventAt: Date.now(),
+          },
+        };
+        break;
+      }
+      case 'end': {
+        this.runningClassic = Math.max(0, this.runningClassic - 1);
+        const exitCode = Number(ev.exitCode ?? 0);
+        const steered = Boolean(ev.steered);
+        const cancelled = Boolean(ev.cancelled);
+        const stderr = typeof ev.stderr === 'string' ? ev.stderr : '';
+        const failed = exitCode !== 0 && !steered && !cancelled;
+        const convId = typeof ev.conversationId === 'string' ? ev.conversationId : undefined;
+        if (convId && sid) {
+          this.sessionMeta = {
+            ...this.sessionMeta,
+            [sid]: { ...(this.sessionMeta[sid] ?? {}), conversationId: convId, hosted: true },
+          };
+          this.scheduleSaveGlobal();
+        }
+
+        const conv = this.ensureConv(sid);
+        let nextEvents = conv.events;
+        // If streaming delta existed without a final assistant.message, commit it
+        if (conv.streamingDelta && !failed) {
+          nextEvents = [
+            ...nextEvents,
+            {
+              id: `end-msg-${Date.now()}`,
+              type: 'assistant.message',
+              timestamp: new Date().toISOString(),
+              data: { content: conv.streamingDelta },
+            },
+          ];
+        }
+        const classified = failed ? classifyError(stderr || `Process exited with code ${exitCode}`) : null;
+        this.conversations = {
+          ...this.conversations,
+          [sid]: {
+            ...conv,
+            events: nextEvents,
+            streamingDelta: '',
+            error: classified,
+            lastEventAt: Date.now(),
+          },
+        };
+        this.tabs = this.tabs.map((t) =>
+          t.id === sid
+            ? {
+                ...t,
+                running: false,
+                failed,
+                cancelled,
+                unread: this.activeTabId !== sid,
+              }
+            : t,
+        );
+        if (failed) {
+          this.failedCount += 1;
+        } else if (this.activeTabId !== sid && !steered) {
+          this.finishedCount += 1;
+        }
+        if (this.autoRead && this.activeTabId === sid && !failed && !steered) {
+          const lastAsst = [...nextEvents].reverse().find((e) => e.type === 'assistant.message');
+          const txt = String(lastAsst?.data?.content ?? '');
+          if (txt) this.speakText(lastAsst?.id ?? 'auto', txt);
+        }
+        this.refreshSessions();
+        break;
+      }
+      case 'queue': {
+        const q = ev.queue as QueueSnapshot | undefined;
+        if (q && sid) {
+          this.queues = { ...this.queues, [sid]: q };
+        }
+        break;
+      }
+      case 'models': {
+        if (Array.isArray(ev.models)) {
+          this.discoveredModels = ev.models as ModelOption[];
+        }
+        break;
+      }
+      case 'model-fallback': {
+        this.showToast(`Model "${String(ev.model ?? '')}" is unavailable; using Auto.`, 'warn');
+        break;
+      }
+      default:
+        break;
     }
+  }
+
+  private onShellEvent(ev: ShellEvent): void {
+    const tabId = this.shellRunToTab.get(ev.run);
+    if (!tabId) return;
+    const list = this.shellBlocks[tabId] ?? [];
+    const next = list.map((blk) => {
+      if (blk.run !== ev.run) return blk;
+      if (ev.kind === 'out') {
+        return { ...blk, output: blk.output + (ev.text ?? '') };
+      }
+      return {
+        ...blk,
+        running: false,
+        code: ev.code ?? 0,
+        ms: ev.ms ?? 0,
+      };
+    });
+    this.shellBlocks = { ...this.shellBlocks, [tabId]: next };
+    if (ev.kind === 'end') {
+      this.shellRunToTab.delete(ev.run);
+      call('shell_blocks_save', { id: tabId, blocks: next }).catch(() => {});
+    }
+  }
+
+  ensureConv(id: string): ConvState {
+    if (!this.conversations[id]) {
+      this.conversations = { ...this.conversations, [id]: emptyConv() };
+    }
+    return this.conversations[id];
+  }
+
+  async refreshSessions(query?: string): Promise<void> {
+    const q = query !== undefined ? query : this.sessionsQuery;
+    const res = await call<{ sessions: SessionInfo[]; total: number }>('list_sessions', {
+      limit: this.sessionLimit,
+      query: q || undefined,
+    }).catch(() => ({ sessions: [], total: 0 }));
+    this.sessions = res.sessions ?? [];
+    this.sessionsTotal = res.total ?? this.sessions.length;
+  }
+
+  async loadMoreSessions(): Promise<void> {
+    this.sessionLimit += 100;
+    await this.refreshSessions();
+  }
+
+  async searchConversations(query: string): Promise<void> {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      this.searchHits = [];
+      return;
+    }
+    this.searchingConversations = true;
+    try {
+      const hits = await call<SearchHit[]>('search_sessions', { query: trimmed, limit: 20 });
+      this.searchHits = Array.isArray(hits) ? hits : [];
+    } finally {
+      this.searchingConversations = false;
+    }
+  }
+
+  async openSession(session: SessionInfo | { id: string; name: string; cwd?: string }): Promise<void> {
+    const existing = this.tabs.find((t) => t.id === session.id);
+    if (existing) {
+      this.selectTab(existing.id);
+      await this.loadSessionData(existing.id);
+      return;
+    }
+    const tab: WorkspaceTab = {
+      id: session.id,
+      kind: 'session',
+      title: this.sessionMeta[session.id]?.name || session.name,
+      pinned: this.pinnedSessions.includes(session.id),
+      running: 'running' in session ? session.running : false,
+    };
+    this.tabs = [...this.tabs, tab];
+    this.selectTab(tab.id);
+    await this.loadSessionData(tab.id);
+  }
+
+  async loadSessionData(id: string): Promise<void> {
+    const [evRes, qRes, blkRes] = await Promise.all([
+      call<{ offset: number; start: number; size: number; events: ConvEvent[]; truncated: boolean }>(
+        'read_events',
+        { id },
+      ).catch(() => ({ offset: 0, start: 0, size: 0, events: [], truncated: false })),
+      call<QueueSnapshot>('get_queue', { id }).catch(() => ({
+        id,
+        items: [],
+        version: 0,
+        running: false,
+        held: false,
+      })),
+      call<ShellBlock[]>('shell_blocks_get', { id }).catch(() => []),
+    ]);
+
+    const prev = this.ensureConv(id);
+    this.conversations = {
+      ...this.conversations,
+      [id]: {
+        ...prev,
+        events: evRes.events.length > 0 ? evRes.events : prev.events,
+        offset: evRes.offset,
+        start: evRes.start,
+        size: evRes.size,
+        truncated: evRes.truncated,
+      },
+    };
+    this.queues = { ...this.queues, [id]: qRes };
+    if (Array.isArray(blkRes)) {
+      this.shellBlocks = { ...this.shellBlocks, [id]: blkRes };
+    }
+
+    const meta = this.sessionMeta[id];
+    if (meta?.policy) this.selectedPolicy = meta.policy;
+    if (meta?.model) this.selectedModel = meta.model;
+    this.selectedEffort = meta?.effort ?? '';
+    this.selectedAgent = meta?.agent ?? '';
+  }
+
+  async sendFromComposer(tabId: string, rawText: string, mode: 'send' | 'steer' = 'send'): Promise<void> {
+    const trimmed = rawText.trim();
+    if (!trimmed) return;
+
+    // CMP-09: Leading `!` runs PowerShell block directly; `\!` escapes literal `!`
+    if (trimmed.startsWith('!')) {
+      const cmd = trimmed.slice(1).trim();
+      if (cmd) await this.runShellBlock(tabId, cmd);
+      return;
+    }
+    const promptBody = trimmed.startsWith('\\!') ? trimmed.slice(1) : trimmed;
+
+    // Save prompt history (CMP-02)
+    const hist = this.promptHistory[tabId] ?? [];
+    this.promptHistory = {
+      ...this.promptHistory,
+      [tabId]: [rawText, ...hist.filter((h) => h !== rawText)].slice(0, 50),
+    };
+
+    const chips = this.composerChips[tabId] ?? [];
+    const finalPrompt = formatPromptWithChips(promptBody, chips);
+    if (chips.length > 0) {
+      this.composerChips = { ...this.composerChips, [tabId]: [] };
+    }
+
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+
+    // Steer running turn (QUE-03)
+    if (mode === 'steer' && tab.running) {
+      const conv = this.ensureConv(tabId);
+      const stepCount = Math.max(1, conv.events.length);
+      await call('steer_turn', { id: tabId, text: finalPrompt, step: stepCount }).catch((e) =>
+        this.showToast(`Steer failed: ${String(e)}`, 'error'),
+      );
+      return;
+    }
+
+    const isDraft = tab.kind === 'draft';
+    const ds = this.draftSettings[tabId];
+    const cwd = isDraft
+      ? ds?.cwd || this.defaultCwd || this.workspace
+      : this.sessionMeta[tabId]?.cwd || this.workspace;
+    const policy = isDraft ? ds?.policy ?? this.selectedPolicy : this.selectedPolicy;
+    const model = isDraft ? ds?.model ?? this.selectedModel : this.selectedModel;
+    const effort = isDraft ? ds?.effort ?? this.selectedEffort : this.selectedEffort;
+    const agent = isDraft ? ds?.agent ?? this.selectedAgent : this.selectedAgent;
+    const displayName = isDraft
+      ? (ds?.nameEdited && ds.name.trim() ? ds.name.trim() : promptBody.split('\n')[0].slice(0, 60))
+      : tab.title;
+
+    if (isDraft) {
+      this.startingDraftId = tabId;
+    }
+
+    try {
+      const res = await call<{ id: string; position: number }>('send_prompt', {
+        prompt: finalPrompt,
+        id: isDraft ? undefined : tabId,
+        policy,
+        model,
+        cwd,
+        name: displayName,
+        effort,
+        agent,
+        now: true,
+        conversationId: isDraft ? undefined : this.sessionMeta[tabId]?.conversationId,
+      });
+
+      const realId = res.id;
+
+      // Record user message optimistically in conversation view
+      const userEv: ConvEvent = {
+        id: `ui-user-${Date.now()}`,
+        type: 'user.message',
+        timestamp: new Date().toISOString(),
+        data: { content: finalPrompt },
+      };
+
+      if (isDraft) {
+        const draftBlocks = this.shellBlocks[tabId] ?? [];
+        this.tabs = this.tabs.map((t) =>
+          t.id === tabId
+            ? {
+                ...t,
+                id: realId,
+                kind: 'session',
+                title: displayName || 'Session',
+                running: true,
+                edited: true,
+              }
+            : t,
+        );
+        if (this.activeTabId === tabId) this.activeTabId = realId;
+        if (draftBlocks.length > 0) {
+          this.shellBlocks = { ...this.shellBlocks, [realId]: draftBlocks };
+        }
+      }
+
+      const prevConv = this.ensureConv(realId);
+      this.conversations = {
+        ...this.conversations,
+        [realId]: {
+          ...prevConv,
+          events: [...prevConv.events, userEv],
+          lastPrompt: finalPrompt,
+          error: null,
+        },
+      };
+
+      // CMP-15 / NEW-09: persist session meta in global.json
+      this.sessionMeta = {
+        ...this.sessionMeta,
+        [realId]: {
+          ...(this.sessionMeta[realId] ?? {}),
+          hosted: true,
+          policy,
+          model,
+          effort,
+          agent,
+          cwd,
+          name: displayName || 'Session',
+          engine: 'p',
+          sentAt: Date.now(),
+        },
+      };
+      this.scheduleSaveGlobal();
+      this.scheduleSaveWorkspace();
+    } catch (e) {
+      this.showToast(`The session did not start: ${String(e)}`, 'error');
+    } finally {
+      this.startingDraftId = null;
+    }
+  }
+
+  async stopTurn(id: string): Promise<void> {
+    await call('cancel_turn', { id }).catch(() => {});
+  }
+
+  async retryLastPrompt(id: string): Promise<void> {
+    const conv = this.conversations[id];
+    if (!conv?.lastPrompt) return;
+    await this.sendFromComposer(id, conv.lastPrompt, 'send');
+  }
+
+  async clearQueueWithUndo(id: string): Promise<void> {
+    const prev = this.queues[id];
+    if (!prev || prev.items.length === 0) return;
+    const savedItems = [...prev.items];
+    const snap = await call<QueueSnapshot>('clear_queue', { id }).catch(() => null);
+    if (snap) {
+      this.queues = { ...this.queues, [id]: snap };
+      this.showToast(
+        `Cleared ${savedItems.length} queued ${savedItems.length === 1 ? 'prompt' : 'prompts'}.`,
+        'info',
+        'Undo',
+        async () => {
+          const cur = this.queues[id];
+          if (!cur) return;
+          const restored = await call<QueueSnapshot>('set_queue', {
+            id,
+            version: cur.version,
+            items: savedItems,
+          }).catch(() => null);
+          if (restored) this.queues = { ...this.queues, [id]: restored };
+        },
+      );
+    }
+  }
+
+  async removeQueueItemWithUndo(id: string, index: number): Promise<void> {
+    const cur = this.queues[id];
+    if (!cur || index < 0 || index >= cur.items.length) return;
+    const prevItems = [...cur.items];
+    const nextItems = cur.items.filter((_, i) => i !== index);
+    const snap = await call<QueueSnapshot>('set_queue', {
+      id,
+      version: cur.version,
+      items: nextItems,
+    }).catch(() => null);
+    if (snap) {
+      this.queues = { ...this.queues, [id]: snap };
+      this.showToast('Removed queued prompt.', 'info', 'Undo', async () => {
+        const latest = this.queues[id];
+        if (!latest) return;
+        const restored = await call<QueueSnapshot>('set_queue', {
+          id,
+          version: latest.version,
+          items: prevItems,
+        }).catch(() => null);
+        if (restored) this.queues = { ...this.queues, [id]: restored };
+      });
+    }
+  }
+
+  async moveQueueItem(id: string, index: number, delta: -1 | 1): Promise<void> {
+    const cur = this.queues[id];
+    const target = index + delta;
+    if (!cur || target < 0 || target >= cur.items.length) return;
+    const nextItems = [...cur.items];
+    const [moved] = nextItems.splice(index, 1);
+    nextItems.splice(target, 0, moved);
+    const snap = await call<QueueSnapshot>('set_queue', {
+      id,
+      version: cur.version,
+      items: nextItems,
+    }).catch(() => null);
+    if (snap) this.queues = { ...this.queues, [id]: snap };
+  }
+
+  async updateQueueItem(id: string, index: number, newPrompt: string): Promise<void> {
+    const cur = this.queues[id];
+    if (!cur || index < 0 || index >= cur.items.length) return;
+    const nextItems = cur.items.map((it, i) => (i === index ? { ...it, prompt: newPrompt } : it));
+    const snap = await call<QueueSnapshot>('set_queue', {
+      id,
+      version: cur.version,
+      items: nextItems,
+    }).catch((e) => {
+      this.showToast(String(e), 'warn');
+      return null;
+    });
+    if (snap) this.queues = { ...this.queues, [id]: snap };
+  }
+
+  async runShellBlock(tabId: string, command: string): Promise<void> {
+    const run = `sh-${Date.now()}-${Math.floor(Math.random() * 999)}`;
+    const tab = this.tabs.find((t) => t.id === tabId);
+    const cwd =
+      tab?.kind === 'draft'
+        ? this.draftSettings[tabId]?.cwd || this.defaultCwd || this.workspace
+        : this.sessionMeta[tabId]?.cwd || this.workspace;
+
+    const blk: ShellBlock = {
+      run,
+      cmd: command,
+      cwd,
+      output: '',
+      code: null,
+      ms: null,
+      running: true,
+      at: Date.now(),
+    };
+    this.shellRunToTab.set(run, tabId);
+    const prev = this.shellBlocks[tabId] ?? [];
+    this.shellBlocks = { ...this.shellBlocks, [tabId]: [...prev, blk] };
+
+    try {
+      await shellRun({ run, session: tabId, cwd, command });
+    } catch (e) {
+      this.onShellEvent({ kind: 'out', run, text: `ERROR: ${String(e)}\n`, err: true });
+      this.onShellEvent({ kind: 'end', run, code: 1, ms: 0 });
+    }
+  }
+
+  async stopShellBlock(run: string): Promise<void> {
+    await shellStop(run).catch(() => {});
+  }
+
+  removeShellBlock(tabId: string, run: string): void {
+    const next = (this.shellBlocks[tabId] ?? []).filter((b) => b.run !== run);
+    this.shellBlocks = { ...this.shellBlocks, [tabId]: next };
+    call('shell_blocks_save', { id: tabId, blocks: next }).catch(() => {});
+  }
+
+  addChip(tabId: string, chip: Omit<ContextChip, 'id'>): void {
+    const prev = this.composerChips[tabId] ?? [];
+    this.composerChips = {
+      ...this.composerChips,
+      [tabId]: [...prev, { ...chip, id: `chip-${Date.now()}-${prev.length}` }],
+    };
+  }
+
+  removeChip(tabId: string, chipId: string): void {
+    const prev = this.composerChips[tabId] ?? [];
+    this.composerChips = {
+      ...this.composerChips,
+      [tabId]: prev.filter((c) => c.id !== chipId),
+    };
+  }
+
+  // Speech synthesis (CNV-09 / CNV-10)
+  speakText(msgId: string, rawText: string): void {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (this.speakingMsgId === msgId) {
+      this.stopReading();
+      return;
+    }
+    this.stopReading();
+    const cleaned = rawText.replace(/```[\s\S]*?```/g, ' code block omitted ');
+    const utt = new SpeechSynthesisUtterance(cleaned);
+    utt.onend = () => {
+      this.readingAloud = false;
+      this.speakingMsgId = null;
+    };
+    utt.onerror = () => {
+      this.readingAloud = false;
+      this.speakingMsgId = null;
+    };
+    this.readingAloud = true;
+    this.speakingMsgId = msgId;
+    window.speechSynthesis.speak(utt);
+  }
+
+  stopReading(): void {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    this.readingAloud = false;
+    this.speakingMsgId = null;
+  }
+
+  // Pin / Rename sessions globally (SES-04, TAB-05)
+  togglePinSession(id: string): void {
+    if (this.pinnedSessions.includes(id)) {
+      this.pinnedSessions = this.pinnedSessions.filter((p) => p !== id);
+    } else {
+      this.pinnedSessions = [id, ...this.pinnedSessions];
+    }
+    this.tabs = this.tabs.map((t) =>
+      t.id === id ? { ...t, pinned: this.pinnedSessions.includes(id) } : t,
+    );
+    this.scheduleSaveGlobal();
+  }
+
+  removeFromStartedHere(id: string): void {
+    const meta = this.sessionMeta[id];
+    if (!meta) return;
+    this.sessionMeta = { ...this.sessionMeta, [id]: { ...meta, hosted: false } };
+    this.scheduleSaveGlobal();
+    this.refreshSessions();
   }
 
   applyDomTheme(): void {
@@ -468,6 +1211,11 @@ class AppStore {
     this.scheduleSaveWorkspace();
   }
 
+  setComposerHeight(px: number): void {
+    this.composerH = px;
+    this.scheduleSaveGlobal();
+  }
+
   selectRibbonTab(tab: RibbonTab): void {
     this.activeRibbonTab = tab;
     if (this.ribbonCollapsed) {
@@ -495,6 +1243,26 @@ class AppStore {
   // Tab operations (TAB-01..TAB-09)
   openNewDraft(): void {
     const id = `new-${Date.now()}`;
+    const now = new Date();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mi = String(now.getMinutes()).padStart(2, '0');
+    const defaultFolder = this.defaultCwd || this.workspace;
+    const folderLabel = defaultFolder.split(/[\\/]/).filter(Boolean).pop() || 'Session';
+    this.draftSettings = {
+      ...this.draftSettings,
+      [id]: {
+        cwd: defaultFolder,
+        name: `${folderLabel} · ${mm}/${dd} ${hh}:${mi}`,
+        nameEdited: false,
+        policy: this.selectedPolicy,
+        model: 'auto',
+        effort: '',
+        agent: '',
+        engine: 'acp',
+      },
+    };
     const tab: WorkspaceTab = { id, kind: 'draft', title: 'New session', edited: false };
     this.tabs = [...this.tabs, tab];
     this.selectTab(id);
@@ -516,6 +1284,11 @@ class AppStore {
     const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
     this.activeTabId = id;
     this.allTabsMenuOpen = false;
+    this.tabs = this.tabs.map((t) => (t.id === id ? { ...t, unread: false } : t));
+    const tab = this.tabs.find((t) => t.id === id);
+    if (tab?.kind === 'session' && !this.conversations[id]) {
+      this.loadSessionData(id);
+    }
     this.scheduleSaveWorkspace();
     if (typeof window !== 'undefined') {
       const w = window as unknown as { __shPerf?: Record<string, number>[] };
@@ -589,13 +1362,13 @@ class AppStore {
 
   renameTabPrompt(id: string): void {
     const tab = this.tabs.find((t) => t.id === id);
-    if (!tab) return;
+    const curTitle = tab?.title ?? this.sessionMeta[id]?.name ?? '';
     this.modal = {
       id: 'rename-tab',
       title: 'Rename session',
-      body: 'Enter a local display name for this tab:',
+      body: 'Enter a local display name for this session:',
       inputLabel: 'Name',
-      inputValue: tab.title,
+      inputValue: curTitle,
       buttons: [
         { id: 'save', label: 'Rename', primary: true, defaultFocus: true },
         { id: 'cancel', label: 'Cancel' },
@@ -603,7 +1376,14 @@ class AppStore {
       onResult: (btn, val) => {
         this.modal = null;
         if (btn === 'save' && val && val.trim()) {
-          this.tabs = this.tabs.map((t) => (t.id === id ? { ...t, title: val.trim() } : t));
+          const clean = val.trim();
+          this.tabs = this.tabs.map((t) => (t.id === id ? { ...t, title: clean } : t));
+          this.sessionMeta = {
+            ...this.sessionMeta,
+            [id]: { ...(this.sessionMeta[id] ?? {}), name: clean },
+          };
+          this.sessions = this.sessions.map((s) => (s.id === id ? { ...s, name: clean } : s));
+          this.scheduleSaveGlobal();
           this.scheduleSaveWorkspace();
         }
       },
@@ -611,8 +1391,7 @@ class AppStore {
   }
 
   togglePinTab(id: string): void {
-    this.tabs = this.tabs.map((t) => (t.id === id ? { ...t, pinned: !t.pinned } : t));
-    this.scheduleSaveWorkspace();
+    this.togglePinSession(id);
   }
 
   reorderTab(from: number, to: number): void {
@@ -633,6 +1412,53 @@ class AppStore {
   selectTabDigit(digit: number): void {
     const id = selectTabByDigit(this.tabs, digit);
     if (id) this.selectTab(id);
+  }
+
+  // PRJ-06: Open project folder modal (full path only)
+  openProjectFolderDialog(): void {
+    this.modal = {
+      id: 'open-folder',
+      title: 'Open project folder',
+      body: 'Type a full path (for example C:\\work\\Project001) or click Browse…',
+      inputLabel: 'Folder path',
+      inputValue: '',
+      buttons: [
+        { id: 'browse', label: 'Browse…' },
+        { id: 'open', label: 'Open', primary: true, defaultFocus: true },
+        { id: 'cancel', label: 'Cancel' },
+      ],
+      onResult: async (btn, val) => {
+        this.modal = null;
+        if (btn === 'cancel') return;
+        let target = (val ?? '').trim();
+        if (btn === 'browse') {
+          const picked = await pickDialog('folder', this.workspace, 'Open project folder');
+          target = picked[0] ?? '';
+        }
+        if (!target) return;
+        const isFull = /^[a-zA-Z]:[\\/]/.test(target) || /^\\\\[^\\]+\\[^\\]+/.test(target);
+        if (!isFull) {
+          this.showToast(
+            'Type a full path (for example C:\\work\\Project001 …) or use Browse…',
+            'warn',
+          );
+          return;
+        }
+        await call('open_workspace', { path: target }).catch((e) =>
+          this.showToast(`Could not open folder: ${String(e)}`, 'error'),
+        );
+      },
+    };
+  }
+
+  async copyActiveConversationMarkdown(): Promise<void> {
+    if (!this.activeTab || this.activeTab.kind !== 'session') return;
+    const conv = this.conversations[this.activeTab.id];
+    if (!conv) return;
+    const items = foldEvents(conv.events, conv.streamingDelta, Boolean(this.activeTab.running));
+    const md = exportConversationMarkdown(this.activeTab.title, items);
+    await navigator.clipboard?.writeText(md).catch(() => {});
+    this.showToast('Conversation copied as Markdown.', 'ok');
   }
 
   // WIN-14 / WIN-15: Close with running turns confirmation
@@ -669,7 +1495,7 @@ class AppStore {
       ariaLabel: 'Turns are running',
       body: onlyAcp
         ? 'Active ACP turns stop when the window closes; what they did so far stays.'
-        : 'Classic turns can keep running in the background; ACP turns stop either way.',
+        : 'Stream turns can keep running in the background; ACP turns stop either way.',
       buttons,
       onResult: async (btn) => {
         this.modal = null;
@@ -684,25 +1510,39 @@ class AppStore {
     };
   }
 
-  // Command dispatch from QAT, Ribbon, File menu, shortcuts
   async runCommand(id: string): Promise<void> {
     this.closeAllMenus();
     switch (id) {
       case 'session.new':
         this.openNewDraft();
         break;
-      case 'file.open_folder': {
-        const picked = await pickDialog('folder', this.workspace, 'Open project folder');
-        if (picked[0]) {
-          await call('open_workspace', { path: picked[0] }).catch((e) =>
-            this.showToast(`Could not open folder: ${String(e)}`),
-          );
+      case 'view.refresh':
+        await this.refreshSessions();
+        if (this.activeTab?.kind === 'session') {
+          await this.loadSessionData(this.activeTab.id);
         }
         break;
-      }
+      case 'file.open_folder':
+        this.openProjectFolderDialog();
+        break;
       case 'file.reveal_folder':
         if (this.workspace) {
           await call('reveal', { path: this.workspace }).catch(() => {});
+        }
+        break;
+      case 'file.copy_md':
+        await this.copyActiveConversationMarkdown();
+        break;
+      case 'session.stop':
+        if (this.activeTabId) await this.stopTurn(this.activeTabId);
+        break;
+      case 'session.clear_queue':
+        if (this.activeTabId) await this.clearQueueWithUndo(this.activeTabId);
+        break;
+      case 'session.copy_id':
+        if (this.activeTabId) {
+          await navigator.clipboard?.writeText(this.activeTabId).catch(() => {});
+          this.showToast('Session ID copied.', 'ok');
         }
         break;
       case 'view.theme.classic':
@@ -796,7 +1636,6 @@ class AppStore {
     }
   }
 
-  // A11Y-01: F6 / Shift+F6 pane focus cycle
   cyclePaneFocus(backwards = false): void {
     if (typeof document === 'undefined') return;
     const regions = Array.from(document.querySelectorAll<HTMLElement>('[data-pane]')).filter(
@@ -838,13 +1677,23 @@ class AppStore {
     }
   }
 
-  showToast(message: string): void {
-    this.toastText = message;
-    this.announce(message);
+  showToast(
+    text: string,
+    severity: 'info' | 'ok' | 'warn' | 'error' = 'info',
+    actionLabel?: string,
+    onAction?: () => void,
+  ): void {
+    this.toast = { text, severity, actionLabel, onAction };
+    this.announce(text);
     if (this.toastTimer) clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => {
-      this.toastText = null;
-    }, 4500);
+      this.toast = null;
+    }, actionLabel ? 10_000 : 4500);
+  }
+
+  dismissToast(): void {
+    if (this.toastTimer) clearTimeout(this.toastTimer);
+    this.toast = null;
   }
 
   private afterPaneChange(): void {
@@ -855,6 +1704,10 @@ class AppStore {
   private buildGlobalSnapshot(): Record<string, unknown> {
     return {
       ...this.rawGlobal,
+      meta: this.sessionMeta,
+      pinnedSessions: this.pinnedSessions,
+      folderPresets: this.folderPresets,
+      composerH: this.composerH,
       theme: this.theme,
       zoom: this.zoom,
       density: this.density,

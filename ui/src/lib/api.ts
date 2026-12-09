@@ -61,6 +61,37 @@ export async function onCloseRequested(
   return getCurrentWindow().onCloseRequested(handler);
 }
 
+export interface ShellEvent {
+  kind: 'out' | 'end';
+  run: string;
+  text?: string;
+  err?: boolean;
+  code?: number;
+  ms?: number;
+}
+
+export async function shellRun(args: {
+  run: string;
+  session: string;
+  cwd: string;
+  command: string;
+}): Promise<{ run: string; pid: number; shell: string; shellPath: string; cwd: string }> {
+  if (!isTauriEnv()) {
+    return { run: args.run, pid: 0, shell: 'pwsh', shellPath: 'pwsh.exe', cwd: args.cwd };
+  }
+  return invoke('shell_run', { args });
+}
+
+export async function shellStop(run: string): Promise<void> {
+  if (!isTauriEnv()) return;
+  await invoke('shell_stop', { run });
+}
+
+export async function listenShell(handler: (ev: ShellEvent) => void): Promise<UnlistenFn> {
+  if (!isTauriEnv()) return () => {};
+  return listen<ShellEvent>('sh-shell', (ev) => handler(ev.payload));
+}
+
 export async function listenSh(handler: (events: ShEvent[]) => void): Promise<UnlistenFn> {
   if (!isTauriEnv()) return () => {};
   return listen<ShEvent[]>('sh', (ev) => {
@@ -136,6 +167,24 @@ function mockCall<T>(cmd: string, _args: Record<string, unknown>): T {
         { id: 'repos', label: 'Git repos', icon: 'branch', kind: 'list', source: 'builtin', visibleInSimple: true, builtin: true, health: { state: 'ok' } },
         { id: 'other', label: 'My items', icon: 'bookmark', kind: 'list', source: 'builtin', visibleInSimple: false, builtin: true, health: { state: 'ok' } },
       ] as T;
+    case 'models_list':
+      return {
+        models: [
+          { id: 'auto', label: 'Auto (default)', group: 'top', price: '' },
+          { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', group: 'top', price: 'hi' },
+          { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)', group: 'top', price: 'low' },
+        ],
+        efforts: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+        source: 'mock',
+      } as T;
+    case 'list_sessions':
+      return { sessions: [], total: 0 } as T;
+    case 'read_events':
+      return { offset: 0, start: 0, size: 0, events: [], truncated: false } as T;
+    case 'get_queue':
+      return { id: String(_args.id ?? ''), items: [], version: 0, running: false, held: false } as T;
+    case 'shell_blocks_get':
+      return [] as T;
     default:
       return { ok: true } as T;
   }

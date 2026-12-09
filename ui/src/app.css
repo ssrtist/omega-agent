@@ -543,3 +543,64 @@ html[data-theme="hc"] .anim-deco {
 html[data-theme="hc"] a {
   text-decoration: underline;
 }
+
+/* Syntax highlight palette (02 §4.12; tokens only, no stock highlight.js theme) */
+.hljs {
+  color: var(--fg);
+  background: transparent;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-built_in {
+  color: var(--hl-keyword);
+}
+.hljs-string,
+.hljs-meta .hljs-string {
+  color: var(--hl-string);
+}
+.hljs-number,
+.hljs-literal {
+  color: var(--hl-number);
+}
+.hljs-comment,
+.hljs-quote {
+  color: var(--hl-comment);
+}
+.hljs-type,
+.hljs-class .hljs-title,
+.hljs-title.class_ {
+  color: var(--hl-type);
+}
+.hljs-title.function_,
+.hljs-function .hljs-title {
+  color: var(--hl-function);
+}
+.hljs-variable,
+.hljs-params {
+  color: var(--hl-variable);
+}
+.hljs-attr,
+.hljs-attribute,
+.hljs-property {
+  color: var(--hl-attr);
+}
+.hljs-tag {
+  color: var(--hl-tag);
+}
+.hljs-regexp {
+  color: var(--hl-regexp);
+}
+.hljs-template-variable,
+.hljs-subst {
+  color: var(--hl-template);
+}
+.hljs-addition {
+  color: var(--hl-addition);
+}
+.hljs-deletion {
+  color: var(--hl-deletion);
+}
+.hljs-punctuation {
+  color: var(--hl-punct);
+}
+
