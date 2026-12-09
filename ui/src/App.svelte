@@ -6,6 +6,7 @@
   import Composer from './components/Composer.svelte';
   import ConnectorsEditor from './components/ConnectorsEditor.svelte';
   import ConversationView from './components/ConversationView.svelte';
+  import DoctorView from './components/DoctorView.svelte';
   import FileMenu from './components/FileMenu.svelte';
   import HintCard from './components/HintCard.svelte';
   import Icon from './components/Icon.svelte';
@@ -15,6 +16,7 @@
   import Ribbon from './components/Ribbon.svelte';
   import RightPane from './components/RightPane.svelte';
   import SettingsView from './components/SettingsView.svelte';
+  import SetupWizard from './components/SetupWizard.svelte';
   import ShortcutsView from './components/ShortcutsView.svelte';
   import SkillsHubView from './components/SkillsHubView.svelte';
   import SplashOverlay from './components/SplashOverlay.svelte';
@@ -399,6 +401,8 @@
           <SkillsHubView mode="skills" />
         {:else if store.activeTab?.kind === 'view' && store.activeTab.viewId === 'agents'}
           <SkillsHubView mode="agents" />
+        {:else if store.activeTab?.kind === 'view' && store.activeTab.viewId === 'doctor'}
+          <DoctorView />
         {:else if store.activeTab}
           <div class="tab-placeholder">
             <h2>{store.activeTab.title}</h2>
@@ -557,6 +561,10 @@
 
   {#if store.profileImportOpen}
     <ProfileImportModal onClose={() => (store.profileImportOpen = false)} />
+  {/if}
+
+  {#if store.setupWizardOpen}
+    <SetupWizard onClose={() => (store.setupWizardOpen = false)} />
   {/if}
 
   {#if store.modal}

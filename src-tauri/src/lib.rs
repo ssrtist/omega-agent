@@ -3,11 +3,14 @@
 pub mod acp;
 pub mod ask;
 pub mod automations;
+pub mod backup;
 pub mod config;
 pub mod connectors;
 pub mod core;
+pub mod doctor;
 pub mod embed;
 pub mod engine;
+pub mod installer;
 pub mod models;
 pub mod notify;
 pub mod permask;
@@ -26,6 +29,7 @@ pub mod webconn;
 pub mod work;
 pub mod workcache;
 pub mod workspace;
+pub mod zipread;
 
 use crate::config::{load_config_at, load_global_at, sh_home};
 use crate::core::{Core, EmitFn};

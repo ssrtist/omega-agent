@@ -13,6 +13,7 @@
 /e2e/__pycache__/
 /e2e/.tmp/
 /.simple-harness/
+/dist/
 *.log
 
 # OS / Editor

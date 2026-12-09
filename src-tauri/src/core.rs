@@ -789,6 +789,10 @@ impl Core {
                     obj.insert("pid".into(), json!(std::process::id()));
                     obj.insert("version".into(), json!(env!("CARGO_PKG_VERSION")));
                     obj.insert("engine".into(), json!(self.engine_info));
+                    obj.insert(
+                        "setupMode".into(),
+                        json!(std::env::var("SH_LAUNCH_SETUP").ok().as_deref() == Some("1")),
+                    );
                 }
                 Ok(cfg)
             }
@@ -2214,6 +2218,62 @@ impl Core {
                 let sid = args.get("sessionId").and_then(|v| v.as_str()).unwrap_or("");
                 let list = crate::automations::record_run(&self.workspace, id, status, summary, sid)?;
                 Ok(crate::automations::automations_to_json(&list))
+            }
+            // ---- Doctor, Accounts, Updates, Backup/Restore & Setup Installer (M10) ----
+            "doctor_run" => {
+                let probe_acp = args.get("probeAcp").and_then(|v| v.as_bool()).unwrap_or(true);
+                Ok(crate::doctor::run_doctor(
+                    &self.engine_info,
+                    Some(&self.connectors),
+                    probe_acp,
+                ))
+            }
+            "agy_login" => crate::doctor::launch_agy_login(&self.engine_info.path),
+            "update_check" => {
+                let url = self
+                    .config
+                    .get("updateUrl")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                Ok(crate::doctor::check_for_updates(url, env!("CARGO_PKG_VERSION")))
+            }
+            "state_backup" => {
+                let path = args.get("path").and_then(|v| v.as_str()).map(PathBuf::from);
+                let include_wc = args
+                    .get("includeWorkCaches")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                crate::backup::state_backup(&self.sh_home, path.as_deref(), include_wc)
+            }
+            "state_restore" => {
+                let path = args.get("path").and_then(|v| v.as_str()).ok_or("missing path")?;
+                crate::backup::state_restore(&self.sh_home, Path::new(path))
+            }
+            "installer_info" => Ok(json!({
+                "defaultDest": crate::installer::default_install_dest().to_string_lossy().to_string(),
+                "version": env!("CARGO_PKG_VERSION"),
+                "currentExe": std::env::current_exe().ok().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
+            })),
+            "installer_run" => {
+                let dest = args
+                    .get("dest")
+                    .and_then(|v| v.as_str())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(crate::installer::default_install_dest);
+                let src = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                    .unwrap_or_else(|| PathBuf::from("."));
+                let add_path = args.get("addPath").and_then(|v| v.as_bool()).unwrap_or(true);
+                let start_menu = args.get("startMenu").and_then(|v| v.as_bool()).unwrap_or(true);
+                let desktop = args.get("desktop").and_then(|v| v.as_bool()).unwrap_or(false);
+                Ok(crate::installer::run_install(&crate::installer::InstallOptions {
+                    src_dir: src,
+                    dest_dir: dest,
+                    add_path,
+                    start_menu,
+                    desktop,
+                }))
             }
             "work_secret_set" => {
                 let type_id = args.get("typeId").and_then(|v| v.as_str()).ok_or("missing typeId")?;

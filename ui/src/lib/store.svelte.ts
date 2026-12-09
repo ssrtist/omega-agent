@@ -349,6 +349,7 @@ class AppStore {
   paletteOpen = $state(false);
   automationsOpen = $state(false);
   profileImportOpen = $state(false);
+  setupWizardOpen = $state(false);
   instructions = $state<{
     global: { standing: string; startup: string };
     categories: Record<string, { standing: string; startup: string }>;
@@ -489,6 +490,9 @@ class AppStore {
         this.efforts = modelsRes.efforts;
       }
 
+      if (cfg.setupMode === true) {
+        this.setupWizardOpen = true;
+      }
       this.recentWorkspaces = Array.isArray(mru?.recent) ? mru.recent.slice(0, 8) : [];
       this.workTypes = Array.isArray(wts) ? wts : [];
 
@@ -3129,6 +3133,24 @@ class AppStore {
         break;
       case 'help.doctor':
         this.openViewTab('doctor', 'Doctor');
+        break;
+      case 'help.updates':
+        this.openViewTab('doctor', 'Doctor');
+        break;
+      case 'help.setup':
+        this.setupWizardOpen = true;
+        break;
+      case 'file.backup':
+      case 'file.restore':
+        this.openViewTab('doctor', 'Doctor');
+        break;
+      case 'account.signin':
+        await call('agy_login').catch((e) =>
+          this.showToast(`Could not launch sign-in: ${String(e)}`, 'error'),
+        );
+        break;
+      case 'account.signout':
+        this.showToast('Run "agy logout" in a terminal tab to sign out of Antigravity CLI.', 'info');
         break;
       case 'library.skills':
         this.openViewTab('skills', 'Skills hub');
