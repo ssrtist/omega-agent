@@ -1,0 +1,543 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import FileMenu from './components/FileMenu.svelte';
+  import Icon from './components/Icon.svelte';
+  import LeftPane from './components/LeftPane.svelte';
+  import ModalDialog from './components/ModalDialog.svelte';
+  import Ribbon from './components/Ribbon.svelte';
+  import RightPane from './components/RightPane.svelte';
+  import SplashOverlay from './components/SplashOverlay.svelte';
+  import StatusBar from './components/StatusBar.svelte';
+  import TabStrip from './components/TabStrip.svelte';
+  import { RAIL_WIDTH, SPLITTER_WIDTH } from './lib/layout.ts';
+  import { store } from './lib/store.svelte.ts';
+
+  onMount(() => {
+    store.init();
+
+    const onResize = () => {
+      store.winWidth = window.innerWidth;
+      store.winHeight = window.innerHeight;
+    };
+    window.addEventListener('resize', onResize);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      // Ignore auto-repeat for layout keys (WIN-10)
+      if (store.modal) return;
+
+      const inTerminal = Boolean((e.target as HTMLElement | null)?.closest('.xterm'));
+
+      // Escape closes menus or overlay drawers
+      if (e.key === 'Escape') {
+        if (store.fileMenuOpen || store.accountMenuOpen || store.allTabsMenuOpen) {
+          e.preventDefault();
+          store.closeAllMenus();
+          return;
+        }
+        if (store.layout.leftAsDrawer && !store.leftRail) {
+          e.preventDefault();
+          store.toggleLeftPane();
+          return;
+        }
+        if (store.layout.rightAsDrawer && !store.rightCollapsed) {
+          e.preventDefault();
+          store.toggleRightPane();
+          return;
+        }
+      }
+
+      // Alt+1..4 and Alt+` layout hotkeys (WIN-10; never numpad, ignore auto-repeat)
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (!e.repeat && !e.code.startsWith('Numpad')) {
+          if (e.key === '1') {
+            e.preventDefault();
+            store.applyPreset('C');
+            return;
+          }
+          if (e.key === '2') {
+            e.preventDefault();
+            store.applyPreset('LCR');
+            return;
+          }
+          if (e.key === '3') {
+            e.preventDefault();
+            store.applyPreset('LC');
+            return;
+          }
+          if (e.key === '4') {
+            e.preventDefault();
+            store.applyPreset('CR');
+            return;
+          }
+          if (e.code === 'Backquote') {
+            e.preventDefault();
+            store.cyclePreset(e.shiftKey);
+            return;
+          }
+        }
+        if (!inTerminal && e.key.toLowerCase() === 'f' && !e.shiftKey) {
+          e.preventDefault();
+          store.fileMenuOpen = !store.fileMenuOpen;
+          return;
+        }
+      }
+
+      // F6 / Shift+F6 pane focus cycle (A11Y-01)
+      if (e.key === 'F6' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        store.cyclePaneFocus(e.shiftKey);
+        return;
+      }
+
+      if (e.key === 'F1' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        store.runCommand('help.guide');
+        return;
+      }
+
+      // Ctrl shortcuts
+      if (e.ctrlKey && !e.metaKey) {
+        if (e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
+          e.preventDefault();
+          store.toggleRightPane();
+          return;
+        }
+        if (!e.altKey) {
+          const k = e.key.toLowerCase();
+          if (k === 'b' && !e.shiftKey) {
+            e.preventDefault();
+            store.toggleLeftPane();
+            return;
+          }
+          if (k === 'm' && e.shiftKey) {
+            e.preventDefault();
+            store.toggleMaximize();
+            return;
+          }
+          if (k === 'n' && !e.shiftKey) {
+            e.preventDefault();
+            store.openNewDraft();
+            return;
+          }
+          if (k === 'q' && !e.shiftKey) {
+            e.preventDefault();
+            if (store.activeTabId) store.closeTab(store.activeTabId);
+            return;
+          }
+          if (k === 't' && e.shiftKey) {
+            e.preventDefault();
+            store.reopenClosedTab();
+            return;
+          }
+          if (e.key === 'F1') {
+            e.preventDefault();
+            store.toggleRibbonCollapsed();
+            return;
+          }
+          if (e.key === ',' && !e.shiftKey) {
+            e.preventDefault();
+            store.runCommand('file.settings');
+            return;
+          }
+          if (e.key === '/' && !e.shiftKey) {
+            e.preventDefault();
+            store.runCommand('help.shortcuts');
+            return;
+          }
+          if (k === 'j' && !e.shiftKey) {
+            e.preventDefault();
+            store.runCommand('attention.open');
+            return;
+          }
+          if (k === 'k' && !e.shiftKey) {
+            e.preventDefault();
+            store.runCommand('palette.open');
+            return;
+          }
+          if (e.key === 'Tab') {
+            e.preventDefault();
+            store.cycleTabBy(e.shiftKey ? -1 : 1);
+            return;
+          }
+          if (e.shiftKey && (e.key === 'PageUp' || e.key === 'PageDown')) {
+            e.preventDefault();
+            store.moveActiveTabBy(e.key === 'PageUp' ? -1 : 1);
+            return;
+          }
+          if (!e.shiftKey && e.key >= '1' && e.key <= '9') {
+            e.preventDefault();
+            store.selectTabDigit(Number(e.key));
+            return;
+          }
+          if (e.key === '=' || e.key === '+') {
+            e.preventDefault();
+            store.zoomStep(1);
+            return;
+          }
+          if (e.key === '-') {
+            e.preventDefault();
+            store.zoomStep(-1);
+            return;
+          }
+          if (e.key === '0') {
+            e.preventDefault();
+            store.zoomReset();
+            return;
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  });
+
+  function startSplitDrag(side: 'left' | 'right', e: MouseEvent) {
+    e.preventDefault();
+    store.draggingSplitter = side;
+    const onMove = (ev: MouseEvent) => {
+      if (side === 'left') {
+        store.setLeftWidth(ev.clientX);
+      } else {
+        store.setRightWidth(window.innerWidth - ev.clientX);
+      }
+    };
+    const onUp = () => {
+      store.draggingSplitter = null;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }
+
+  let gridCols = $derived.by(() => {
+    const l = store.layout;
+    const leftTrack = l.leftInGrid ? `${l.leftWidth}px` : `${RAIL_WIDTH}px`;
+    const leftSplit = l.leftInGrid ? `${SPLITTER_WIDTH}px` : '0px';
+    const rightSplit = l.rightInGrid ? `${SPLITTER_WIDTH}px` : '0px';
+    const rightTrack = l.rightInGrid ? `${l.rightWidth}px` : '0px';
+    return `${leftTrack} ${leftSplit} minmax(0, 1fr) ${rightSplit} ${rightTrack}`;
+  });
+</script>
+
+<div
+  class="app"
+  class:has-banner={store.setupBannerVisible}
+  class:resizing={store.draggingSplitter !== null}
+>
+  <Ribbon />
+  <FileMenu />
+
+  {#if store.setupBannerVisible}
+    <div class="setup-banner cz" role="status">
+      <Icon name="settings" size={14} />
+      <span class="sb-msg">{store.setupBannerMessage}</span>
+      <button type="button" class="banner-btn primary" onclick={() => store.runCommand('help.doctor')}>
+        Finish setup
+      </button>
+      <button type="button" class="banner-btn" onclick={() => (store.setupBannerVisible = false)}>
+        Not now
+      </button>
+    </div>
+  {/if}
+
+  <main class="panes" style="grid-template-columns:{gridCols}">
+    <!-- Left slot: in-grid pane or 40 px rail -->
+    {#if store.layout.leftInGrid}
+      <LeftPane />
+    {:else}
+      <LeftPane asRail={true} />
+    {/if}
+
+    <!-- Left splitter -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
+    <div
+      class="splitter"
+      class:hidden={!store.layout.leftInGrid}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize the left pane"
+      aria-valuenow={store.leftWidth}
+      tabindex={store.layout.leftInGrid ? 0 : -1}
+      onmousedown={(e) => store.layout.leftInGrid && startSplitDrag('left', e)}
+      onkeydown={(e) => {
+        if (e.key === 'ArrowLeft') store.setLeftWidth(store.leftWidth - 20);
+        if (e.key === 'ArrowRight') store.setLeftWidth(store.leftWidth + 20);
+      }}
+    ></div>
+
+    <!-- Centre pane -->
+    <section class="centre" data-pane="centre" aria-label="Conversation">
+      <TabStrip />
+      <div class="centre-body">
+        {#if store.fatalError}
+          <div class="fatal-box">
+            <h2>Startup error</h2>
+            <p>{store.fatalError}</p>
+          </div>
+        {:else if store.activeTab}
+          <div class="tab-placeholder">
+            <h2>{store.activeTab.title}</h2>
+            <p class="dim">
+              {#if store.activeTab.kind === 'draft'}
+                New Antigravity session draft. Full conversation and streaming engine arrive in Milestone 2.
+              {:else if store.activeTab.kind === 'view'}
+                View: {store.activeTab.viewId} (Milestone 1 shell active; view content arrives in its assigned milestone).
+              {:else}
+                Session tab: {store.activeTab.id}
+              {/if}
+            </p>
+          </div>
+        {:else}
+          <div class="empty-home">
+            <h2>Simple Harness</h2>
+            <p>Pick a session under Sessions on the left, or start a new one.</p>
+            <p class="dim">Go to… (Ctrl+K) › Start here shows the first-run checklist again.</p>
+            <button type="button" class="home-new-btn" onclick={() => store.openNewDraft()}>
+              <Icon name="add" size={14} />
+              <span>New session</span>
+            </button>
+          </div>
+        {/if}
+      </div>
+    </section>
+
+    <!-- Right splitter -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
+    <div
+      class="splitter"
+      class:hidden={!store.layout.rightInGrid}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize the right pane"
+      aria-valuenow={store.rightWidth}
+      tabindex={store.layout.rightInGrid ? 0 : -1}
+      onmousedown={(e) => store.layout.rightInGrid && startSplitDrag('right', e)}
+      onkeydown={(e) => {
+        if (e.key === 'ArrowLeft') store.setRightWidth(store.rightWidth + 20);
+        if (e.key === 'ArrowRight') store.setRightWidth(store.rightWidth - 20);
+      }}
+    ></div>
+
+    <!-- Right pane in-grid -->
+    {#if store.layout.rightInGrid}
+      <RightPane />
+    {:else}
+      <div></div>
+    {/if}
+
+    <!-- Overlay drawers at medium/narrow breakpoints (WIN-06) -->
+    {#if store.layout.leftAsDrawer || store.layout.rightAsDrawer}
+      <div
+        class="drawer-scrim"
+        role="presentation"
+        onclick={() => {
+          if (store.layout.leftAsDrawer) store.toggleLeftPane();
+          if (store.layout.rightAsDrawer) store.toggleRightPane();
+        }}
+      ></div>
+    {/if}
+    {#if store.layout.leftAsDrawer}
+      <div class="drawer drawer-left" style="width:{store.layout.leftWidth}px">
+        <LeftPane />
+      </div>
+    {/if}
+    {#if store.layout.rightAsDrawer}
+      <div class="drawer drawer-right" style="width:{store.layout.rightWidth}px">
+        <RightPane />
+      </div>
+    {/if}
+  </main>
+
+  {#if store.rightCollapsed}
+    <RightPane collapsedEdge={true} />
+  {/if}
+
+  <StatusBar />
+
+  {#if store.draggingSplitter !== null}
+    <div class="drag-shield" role="presentation"></div>
+  {/if}
+
+  {#if store.toastText}
+    <div class="toast cz" role="status">{store.toastText}</div>
+  {/if}
+
+  {#if store.modal}
+    <ModalDialog config={store.modal} />
+  {/if}
+
+  {#if store.showSplash}
+    <SplashOverlay version={store.version} engineName={store.engineName} />
+  {/if}
+
+  <!-- A11Y-05: Two screen-reader live regions -->
+  <div class="sr-only" aria-live="polite" aria-atomic="true">{store.srPolite}</div>
+  <div class="sr-only" aria-live="assertive" aria-atomic="true">{store.srAssertive}</div>
+</div>
+
+<style>
+  .app {
+    width: 100%;
+    height: 100%;
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--fg);
+  }
+  .app.has-banner {
+    grid-template-rows: auto auto 1fr auto;
+  }
+  .app.resizing {
+    cursor: col-resize;
+    user-select: none;
+  }
+  .setup-banner {
+    height: 32px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px;
+    background: var(--warnbox-bg);
+    color: var(--warnbox-fg);
+    border-bottom: 1px solid var(--warnbox-line);
+    font-size: 12px;
+  }
+  .sb-msg {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .banner-btn {
+    padding: 2px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--bg);
+    color: var(--fg);
+    cursor: pointer;
+    font-size: 11.5px;
+  }
+  .banner-btn.primary {
+    background: var(--acc2);
+    color: var(--on-accent-strong);
+    border-color: var(--acc2);
+  }
+  .panes {
+    position: relative;
+    display: grid;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .splitter {
+    background: var(--line);
+    cursor: col-resize;
+  }
+  .splitter:hover {
+    background: var(--acc);
+  }
+  .splitter.hidden {
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .centre {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--bg);
+  }
+  .centre-body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+  }
+  .empty-home {
+    margin: auto;
+    text-align: center;
+    padding: 24px;
+    max-width: 460px;
+  }
+  .empty-home h2 {
+    margin: 0 0 8px;
+    font-size: 18px;
+    font-weight: 600;
+  }
+  .empty-home p {
+    margin: 4px 0;
+  }
+  .dim {
+    color: var(--dim);
+  }
+  .home-new-btn {
+    margin-top: 14px;
+    padding: 6px 14px;
+    border: 1px solid var(--acc2);
+    border-radius: var(--radius);
+    background: var(--acc2);
+    color: var(--on-accent-strong);
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tab-placeholder,
+  .fatal-box {
+    padding: 20px 24px;
+  }
+  .tab-placeholder h2 {
+    margin: 0 0 6px;
+    font-size: 16px;
+  }
+  .drawer-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 34;
+    background: var(--backdrop-palette);
+  }
+  .drawer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 35;
+    background: var(--bg);
+  }
+  .drawer-left {
+    left: 0;
+    box-shadow: 8px 0 24px var(--shade-18);
+  }
+  .drawer-right {
+    right: 0;
+    border-left: 1px solid var(--line);
+    box-shadow: -8px 0 24px var(--shade-18);
+  }
+  .drag-shield {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    cursor: col-resize;
+  }
+  .toast {
+    position: fixed;
+    right: 14px;
+    bottom: 34px;
+    max-width: 440px;
+    z-index: 80;
+    padding: 8px 12px;
+    background: var(--panel);
+    color: var(--fg);
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--acc);
+    border-radius: 5px;
+    box-shadow: 0 4px 14px var(--shade-25);
+  }
+</style>

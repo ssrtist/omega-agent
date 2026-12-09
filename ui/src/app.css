@@ -1,0 +1,545 @@
+/* Simple Harness design tokens (02 §4)
+ * Rule: every colour lives inside the theme blocks below; components use var(--token) only.
+ */
+
+:root,
+html[data-theme="classic"] {
+  --surface: #f7f8fa;
+  --surface-2: #eceef1;
+  --surface-3: #e1e4e8;
+  --surface-panel: #f3f4f6;
+  --text: #1b1b1b;
+  --text-dim: #5c5f66;
+  --border: #cfd3d9;
+  --accent: #0067c0;
+  --accent-strong: #005a9e;
+  --on-accent: #ffffff;
+  --selection: #cfe3f7;
+  --selection-border: #7fb4e6;
+  --hover: #e3edf7;
+  --success: #107c10;
+  --warning: #8a6100;
+  --danger: #d13438;
+  --live: #d83b01;
+  --surface-user: #e3eef9;
+  --surface-code: #eef0f3;
+  --unread: #0067c0;
+  --ribbon-bg: #eceef1;
+  --ribbon-tabs: #005a9e;
+  --ribbon-line: #cfd3d9;
+  --qat-bg: #005a9e;
+  --title-fg: #ffffff;
+  --grp-bg: #f3f4f6;
+  --status-bg: #e6e8eb;
+  --status-fg: #1b1b1b;
+  --credits-low: #b0282c;
+  --tabstrip: #dde1e6;
+  --tab-fg: var(--text-dim);
+  --panetitle-bg: linear-gradient(#f3f4f6, #e2e7ee);
+  --panetitle-fg: #1e395b;
+  --sh-bg: linear-gradient(#f1f2f4, #e2e4e8);
+  --sh-top-line: #f9fafb;
+  --rb-big-ico: #2b7a0b;
+  --rb-small-ico: #0063b1;
+  --danger-text: #a4262c;
+  --term-danger: #c42b1c;
+  --term-warning: var(--warning);
+  --live-text: #b83200;
+  --conv-text: #5b5fc7;
+  --engine-warm-fg: #1f6b30;
+
+  --font: 'Segoe UI', Tahoma, sans-serif;
+  --mono: 'Cascadia Mono', Consolas, monospace;
+  --fs: 12px;
+  --row: 21px;
+  --radius: 0px;
+
+  /* Theme-independent tokens & aliases */
+  --bg: var(--surface);
+  --bg2: var(--surface-2);
+  --bg3: var(--surface-3);
+  --panel: var(--surface-panel);
+  --fg: var(--text);
+  --dim: var(--text-dim);
+  --line: var(--border);
+  --acc: var(--accent);
+  --acc2: var(--accent-strong);
+  --acc-fg: var(--on-accent);
+  --sel: var(--selection);
+  --sel-line: var(--selection-border);
+  --ok: var(--success);
+  --warn: var(--warning);
+  --err: var(--danger);
+  --user: var(--surface-user);
+  --code: var(--surface-code);
+  --unread-bar: var(--unread);
+  --link: var(--accent);
+
+  --accent-on-tint: color-mix(in srgb, var(--accent) 60%, var(--text));
+  --success-on-tint: color-mix(in srgb, var(--success) 60%, var(--text));
+  --warning-on-tint: color-mix(in srgb, var(--warning) 60%, var(--text));
+  --danger-on-tint: color-mix(in srgb, var(--danger-text) 60%, var(--text));
+  --live-on-tint: color-mix(in srgb, var(--live-text) 60%, var(--text));
+  --text-dim-on-tint: color-mix(in srgb, var(--text-dim) 60%, var(--text));
+  --text-dim-on-user: var(--text-dim);
+  --on-accent-strong: #ffffff;
+  --focus: var(--accent);
+  --focus-ring: var(--accent);
+  --selection-text: var(--text);
+  --sel-w: 2px;
+  --disabled-opacity: 0.45;
+  --backdrop-palette: rgba(0, 0, 0, 0.18);
+  --backdrop-dialog: rgba(0, 0, 0, 0.35);
+  --shade-18: rgba(0, 0, 0, 0.18);
+  --shade-20: rgba(0, 0, 0, 0.2);
+  --shade-22: rgba(0, 0, 0, 0.22);
+  --shade-25: rgba(0, 0, 0, 0.25);
+  --shade-30: rgba(0, 0, 0, 0.3);
+  --shade-35: rgba(0, 0, 0, 0.35);
+  --shade-40: rgba(0, 0, 0, 0.4);
+  --on-color: #ffffff;
+  --on-warning: #000000;
+  --danger-fill: #c42b1c;
+  --qat-hover: rgba(127, 127, 127, 0.18);
+  --warning-strong: color-mix(in srgb, var(--warning) 75%, #000000);
+  --count-badge-bg: #b0282c;
+  --count-badge-fg: #ffffff;
+  --term-chip-bg: #000000;
+  --term-chip-fg: #ffffff;
+  --term-chip-line: #111111;
+  --shell-chip-bg: #012456;
+  --shell-chip-fg: #eeedf0;
+  --shell-chip-line: #012456;
+  --frame-bg: #ffffff;
+  --mail-bg: #ffffff;
+  --mail-fg: #000000;
+  --find-bg: #ffe27a;
+  --find-fg: #000000;
+  --find-cur-bg: #ff9632;
+  --find-cur-fg: #000000;
+  --conv-accent: #5b5fc7;
+  --engine-warm: #2e8540;
+  --tag-warn-bg: #fde7e9;
+  --tag-warn-fg: #a4262c;
+  --warnbox-bg: #fff4ce;
+  --warnbox-fg: #7a5b00;
+  --warnbox-line: #f2d36b;
+  --fm-sel-outline: rgba(80, 140, 230, 0.45);
+
+  --sw-classic: linear-gradient(180deg, #005a9e 0 30%, #eceef1 30% 70%, #cfe3f7 70%);
+  --sw-classic-line: #cfd3d9;
+  --sw-light: linear-gradient(180deg, #ffffff 0 30%, #0f6cbd 30% 40%, #f3f3f3 40%);
+  --sw-light-line: #dddddd;
+  --sw-dark: linear-gradient(180deg, #16181d 0 30%, #6aa7ff 30% 40%, #252932 40%);
+  --sw-dark-line: #2f3440;
+  --sw-hc: linear-gradient(180deg, #000000 0 30%, #ffff00 30% 40%, #000000 40%);
+  --sw-hc-line: #ffffff;
+
+  --hl-keyword: #0000ff;
+  --hl-string: #a31515;
+  --hl-number: #087a50;
+  --hl-comment: #007a00;
+  --hl-type: #21718a;
+  --hl-function: #795e26;
+  --hl-variable: #001080;
+  --hl-attr: #0451a5;
+  --hl-xattr: #d00000;
+  --hl-tag: #800000;
+  --hl-regexp: #811f3f;
+  --hl-template: #af00db;
+  --hl-addition: #087a50;
+  --hl-deletion: #a31515;
+  --hl-punct: #5c5f66;
+
+  --uz: 1;
+  --sb-fs: 12.5px;
+}
+
+html[data-theme="light"] {
+  --surface: #ffffff;
+  --surface-2: #f3f3f3;
+  --surface-3: #e9e9e9;
+  --surface-panel: #fafafa;
+  --text: #242424;
+  --text-dim: #616161;
+  --border: #e0e0e0;
+  --accent: #0f6cbd;
+  --accent-strong: #0f6cbd;
+  --on-accent: #ffffff;
+  --selection: #cce4f7;
+  --selection-border: #0f6cbd;
+  --hover: #ebf3fc;
+  --success: #107c10;
+  --warning: #9d5d00;
+  --danger: #c50f1f;
+  --live: #ca5010;
+  --surface-user: #ebf3fc;
+  --surface-code: #f5f5f5;
+  --unread: #0f6cbd;
+  --ribbon-bg: #ffffff;
+  --ribbon-tabs: #ffffff;
+  --ribbon-line: #e1dfdd;
+  --qat-bg: #f3f3f3;
+  --title-fg: #242424;
+  --grp-bg: #f3f3f3;
+  --status-bg: #f3f3f3;
+  --status-fg: #424242;
+  --credits-low: var(--danger);
+  --tabstrip: #e6e6e6;
+  --tab-fg: var(--text-dim);
+  --rb-big-ico: var(--accent);
+  --rb-small-ico: var(--accent);
+  --danger-text: var(--danger);
+  --live-text: #b04400;
+  --font: 'Segoe UI', 'Segoe UI Variable', system-ui, sans-serif;
+  --fs: 12.5px;
+  --row: 24px;
+  --radius: 4px;
+}
+
+html[data-theme="dark"] {
+  --surface: #16181d;
+  --surface-2: #1d2027;
+  --surface-3: #252932;
+  --surface-panel: #1b1e24;
+  --text: #d9dde5;
+  --text-dim: #8a91a0;
+  --border: #2f3440;
+  --accent: #6aa7ff;
+  --accent-strong: #2f6fd6;
+  --on-accent: #16181d;
+  --selection: #263752;
+  --selection-border: #6aa7ff;
+  --hover: #232833;
+  --success: #4ec98a;
+  --warning: #e3b341;
+  --danger: #f2706a;
+  --live: #f0883e;
+  --surface-user: #22324a;
+  --surface-code: #12141a;
+  --unread: #6aa7ff;
+  --ribbon-bg: #1d2027;
+  --ribbon-tabs: #16181d;
+  --ribbon-line: #2f3440;
+  --qat-bg: #16181d;
+  --title-fg: #d9dde5;
+  --grp-bg: #1d2027;
+  --status-bg: #1d2027;
+  --status-fg: #8a91a0;
+  --credits-low: var(--danger);
+  --tabstrip: #262a33;
+  --tab-fg: #a3aab8;
+  --rb-big-ico: var(--text);
+  --rb-small-ico: var(--text);
+  --danger-text: var(--danger);
+  --term-danger: var(--danger);
+  --live-text: var(--live);
+  --conv-text: #9a9cf0;
+  --engine-warm-fg: var(--success);
+  --text-dim-on-user: color-mix(in srgb, var(--text-dim) 60%, var(--text));
+  --hl-keyword: #569cd6;
+  --hl-string: #ce9178;
+  --hl-number: #b5cea8;
+  --hl-comment: #6a9955;
+  --hl-type: #4ec9b0;
+  --hl-function: #dcdcaa;
+  --hl-variable: #9cdcfe;
+  --hl-attr: #9cdcfe;
+  --hl-xattr: #9cdcfe;
+  --hl-tag: #569cd6;
+  --hl-regexp: #d16969;
+  --hl-template: #c586c0;
+  --hl-addition: #b5cea8;
+  --hl-deletion: #ce9178;
+  --hl-punct: #8c8c8c;
+  --font: 'Segoe UI', system-ui, sans-serif;
+  --fs: 13px;
+  --row: 25px;
+  --radius: 5px;
+}
+
+html[data-theme="hc"] {
+  --surface: #000000;
+  --surface-2: #0b0b0b;
+  --surface-3: #1a1a1a;
+  --surface-panel: #000000;
+  --text: #ffffff;
+  --text-dim: #d6d6d6;
+  --border: #c8c8c8;
+  --accent: #8ee3ff;
+  --accent-strong: #8ee3ff;
+  --on-accent: #000000;
+  --selection: #000000;
+  --selection-border: #ffff00;
+  --hover: #1f1f1f;
+  --success: #5cf25c;
+  --warning: #ffb347;
+  --danger: #ff8a8a;
+  --live: #ffa066;
+  --surface-user: #0a1c2e;
+  --surface-code: #0f0f0f;
+  --unread: #8ee3ff;
+  --ribbon-bg: #000000;
+  --ribbon-tabs: #000000;
+  --ribbon-line: #ffffff;
+  --qat-bg: #000000;
+  --title-fg: #ffffff;
+  --grp-bg: #000000;
+  --status-bg: #000000;
+  --status-fg: #ffffff;
+  --credits-low: #ff8a8a;
+  --tabstrip: #000000;
+  --tab-fg: #d6d6d6;
+  --rb-big-ico: var(--text);
+  --rb-small-ico: var(--text);
+  --danger-text: var(--danger);
+  --term-danger: var(--danger);
+  --live-text: var(--live);
+  --conv-text: #b4b6ff;
+  --engine-warm-fg: var(--success);
+  --accent-on-tint: var(--accent);
+  --success-on-tint: var(--success);
+  --warning-on-tint: var(--warning);
+  --danger-on-tint: var(--danger);
+  --live-on-tint: var(--live);
+  --text-dim-on-tint: var(--text-dim);
+  --on-accent-strong: #000000;
+  --focus: #ffff00;
+  --focus-ring: #ffff00;
+  --selection-text: #ffff00;
+  --sel-w: 3px;
+  --disabled-opacity: 0.7;
+  --on-color: #000000;
+  --danger-fill: #ff8a8a;
+  --qat-hover: #1f1f1f;
+  --warning-strong: var(--warning);
+  --count-badge-bg: #ff8a8a;
+  --count-badge-fg: #000000;
+  --term-chip-bg: #000000;
+  --term-chip-fg: #ffffff;
+  --term-chip-line: #ffffff;
+  --shell-chip-bg: #000000;
+  --shell-chip-fg: #ffffff;
+  --shell-chip-line: #ffffff;
+  --find-bg: #ffff00;
+  --find-cur-bg: #8ee3ff;
+  --conv-accent: #b4b6ff;
+  --engine-warm: #5cf25c;
+  --tag-warn-bg: #000000;
+  --tag-warn-fg: #ff8a8a;
+  --warnbox-bg: #000000;
+  --warnbox-fg: var(--warning);
+  --warnbox-line: var(--warning);
+  --fm-sel-outline: #ffff00;
+  --hl-keyword: #8ee3ff;
+  --hl-string: #ffb347;
+  --hl-number: #5cf25c;
+  --hl-comment: #d6d6d6;
+  --hl-type: #8ee3ff;
+  --hl-function: #ffff00;
+  --hl-variable: #ffffff;
+  --hl-attr: #8ee3ff;
+  --hl-xattr: #8ee3ff;
+  --hl-tag: #8ee3ff;
+  --hl-regexp: #ff8a8a;
+  --hl-template: #ffa066;
+  --hl-addition: #5cf25c;
+  --hl-deletion: #ff8a8a;
+  --hl-punct: #d6d6d6;
+  --font: 'Segoe UI', system-ui, sans-serif;
+  --fs: 12.5px;
+  --row: 23px;
+  --radius: 0px;
+}
+
+@media (forced-colors: active) {
+  :root,
+  html[data-theme] {
+    --surface: Canvas;
+    --surface-2: Canvas;
+    --surface-3: Canvas;
+    --surface-panel: Canvas;
+    --surface-user: Canvas;
+    --surface-code: Canvas;
+    --hover: Canvas;
+    --selection: Canvas;
+    --ribbon-bg: Canvas;
+    --ribbon-tabs: Canvas;
+    --qat-bg: Canvas;
+    --status-bg: Canvas;
+    --tabstrip: Canvas;
+    --grp-bg: Canvas;
+    --danger-fill: Canvas;
+
+    --text: CanvasText;
+    --text-dim: CanvasText;
+    --border: CanvasText;
+    --unread: CanvasText;
+    --selection-text: CanvasText;
+    --success: CanvasText;
+    --warning: CanvasText;
+    --danger: CanvasText;
+    --live: CanvasText;
+    --credits-low: CanvasText;
+    --ribbon-line: CanvasText;
+    --title-fg: CanvasText;
+    --status-fg: CanvasText;
+    --tab-fg: CanvasText;
+    --on-color: CanvasText;
+
+    --accent: LinkText;
+    --link: LinkText;
+    --accent-strong: ButtonText;
+    --on-accent: ButtonFace;
+    --selection-border: Highlight;
+    --focus: Highlight;
+    --focus-ring: Highlight;
+    --count-badge-bg: Highlight;
+    --count-badge-fg: HighlightText;
+    --disabled-opacity: 1;
+  }
+}
+
+html[data-density="compact"] {
+  --fs: 12px;
+  --row: 20px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--fg);
+  font: var(--fs)/1.45 var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+
+#app {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--dim);
+  opacity: 1;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+html[data-theme="hc"] :focus-visible {
+  outline: 3px solid var(--focus-ring);
+}
+
+button:disabled,
+[aria-disabled="true"] {
+  opacity: var(--disabled-opacity);
+  cursor: default;
+}
+
+.mono,
+code,
+pre,
+kbd {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.cz {
+  zoom: var(--uz);
+}
+
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 1;
+}
+
+.icon svg {
+  width: 100%;
+  height: 100%;
+  fill: currentColor;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes workglow {
+  0%,
+  100% {
+    box-shadow: 0 0 3px var(--ok);
+  }
+  50% {
+    box-shadow: 0 0 9px var(--ok);
+  }
+}
+
+@keyframes askpulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+html[data-motion="off"] .anim-deco,
+html[data-theme="hc"] .anim-deco {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-motion="system"] .anim-deco {
+    animation: none !important;
+  }
+}
+
+html[data-theme="hc"] a {
+  text-decoration: underline;
+}

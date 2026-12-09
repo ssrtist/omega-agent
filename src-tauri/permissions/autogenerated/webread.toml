@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-webread"
+description = "Enables the webread command without any pre-configured scope."
+commands.allow = ["webread"]
+
+[[permission]]
+identifier = "deny-webread"
+description = "Denies the webread command without any pre-configured scope."
+commands.deny = ["webread"]

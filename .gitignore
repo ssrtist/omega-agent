@@ -1,0 +1,22 @@
+# Rust / Cargo
+/src-tauri/target/
+/target/
+**/*.rs.bk
+
+# Node / UI
+/ui/node_modules/
+/ui/dist/
+/ui/.svelte-kit/
+
+# Packaging & test outputs
+/dist/
+/e2e/__pycache__/
+/e2e/.tmp/
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+.env
+.env.*

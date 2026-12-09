@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "terminal",
+  "description": "Main-webview-only terminal, shell and notification commands",
+  "webviews": ["main"],
+  "permissions": [
+    "allow-pty-open",
+    "allow-pty-write",
+    "allow-pty-resize",
+    "allow-pty-close",
+    "allow-pty-attach",
+    "allow-pty-list",
+    "allow-shell-run",
+    "allow-shell-stop",
+    "allow-notify"
+  ]
+}
