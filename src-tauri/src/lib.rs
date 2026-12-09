@@ -3,6 +3,7 @@
 pub mod acp;
 pub mod ask;
 pub mod config;
+pub mod connectors;
 pub mod core;
 pub mod embed;
 pub mod engine;
@@ -12,10 +13,12 @@ pub mod permask;
 pub mod preview;
 pub mod pty;
 pub mod quota;
+pub mod secrets;
 pub mod sessions;
 pub mod shellperm;
 pub mod shellrun;
 pub mod titlebar;
+pub mod work;
 pub mod workspace;
 
 use crate::config::{load_config_at, load_global_at, sh_home};

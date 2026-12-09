@@ -2,6 +2,7 @@
   import { formatAge, type SessionInfo } from '../lib/model.ts';
   import { store } from '../lib/store.svelte.ts';
   import { isWorkTypeVisibleInMode } from '../lib/uimode.ts';
+  import { errorHeaderTag } from '../lib/work.ts';
   import Icon from './Icon.svelte';
 
   interface Props {
@@ -17,6 +18,30 @@
   let visibleWorkTypes = $derived(
     store.workTypes.filter((wt) => isWorkTypeVisibleInMode(store.uiMode, wt)),
   );
+
+  let sectionCustomTypes = $derived(
+    visibleWorkTypes.filter((wt) => !wt.builtin && wt.placement !== 'myItems'),
+  );
+
+  let myItemsCustomTypes = $derived(
+    store.workTypes.filter((wt) => !wt.builtin && wt.placement === 'myItems'),
+  );
+
+  function matchesWorkQuery(text: string): boolean {
+    const q = store.workQuery.trim().toLowerCase();
+    return !q || text.toLowerCase().includes(q);
+  }
+
+  function startDraftInRepo(repo: { name: string; path: string }) {
+    store.openNewDraft();
+    const id = store.activeTabId;
+    if (id && store.draftSettings[id]) {
+      store.draftSettings = {
+        ...store.draftSettings,
+        [id]: { ...store.draftSettings[id], cwd: repo.path, name: repo.name, nameEdited: true },
+      };
+    }
+  }
 
   let searchVal = $derived(store.leftMode === 'sessions' ? store.sessionsQuery : store.workQuery);
 
@@ -397,21 +422,265 @@
           {/if}
         {/if}
       {:else}
-        {#each visibleWorkTypes as wt}
-          <div class="sh">
-            <Icon name={wt.icon} size={12} fallbackKind={wt.kind} />
-            <span class="sh-name">{wt.label}</span>
-            <span class="sh-c">0</span>
+        <!-- Work Mode (WRK-01..09, GIT-01, MYI-01..07, CL-05..08) -->
+        <!-- 1. Git repos (GIT-01) -->
+        <div class="sh-row">
+          <button type="button" class="sh" onclick={() => toggleSec('work-repos')}>
+            <Icon name={collapsed['work-repos'] ? 'chevron_right' : 'chevron_down'} size={12} />
+            <Icon name="branch" size={12} />
+            <span class="sh-name">Git repos</span>
+            <span class="sh-c">{store.gitRepos.length}</span>
+          </button>
+          <button
+            type="button"
+            class="sh-act"
+            title="Refresh Git repos"
+            aria-label="Refresh Git repos"
+            onclick={() => store.refreshGitRepos()}
+          >
+            ↻
+          </button>
+        </div>
+        {#if !collapsed['work-repos']}
+          {#if store.gitRepos.length === 0}
+            <div class="empty-note">no Git repositories found</div>
+          {:else}
+            {#each store.gitRepos.filter((r) => matchesWorkQuery(`${r.name} ${r.branch} ${r.path}`)) as repo (repo.id)}
+              <div
+                class="wrow"
+                role="button"
+                tabindex="0"
+                title={repo.path}
+                onclick={() =>
+                  store.openArtifact({
+                    kind: 'repo',
+                    label: repo.name,
+                    value: repo.path,
+                    origin: 'work',
+                  })}
+                onkeydown={(e) =>
+                  e.key === 'Enter' &&
+                  store.openArtifact({
+                    kind: 'repo',
+                    label: repo.name,
+                    value: repo.path,
+                    origin: 'work',
+                  })}
+              >
+                <div class="wrow-main">
+                  <span class="wtitle">{repo.name}</span>
+                  <span class="wsub">{repo.branch}{repo.dirty > 0 ? ` · ${repo.dirty} changed` : ''}</span>
+                </div>
+                <button
+                  type="button"
+                  class="wact"
+                  title="Start session in this repository"
+                  aria-label="Start session in repository"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    startDraftInRepo(repo);
+                  }}
+                >
+                  ▶
+                </button>
+              </div>
+            {/each}
+          {/if}
+        {/if}
+
+        <!-- 2. My items (MYI-01..07 + CL-08) -->
+        {#if store.uiMode === 'power' || store.myItems.length > 0 || myItemsCustomTypes.length > 0}
+          <div class="sh-row">
+            <button type="button" class="sh" onclick={() => toggleSec('work-myitems')}>
+              <Icon name={collapsed['work-myitems'] ? 'chevron_right' : 'chevron_down'} size={12} />
+              <Icon name="bookmark" size={12} />
+              <span class="sh-name">My items</span>
+              <span class="sh-c">{store.myItems.length}</span>
+            </button>
+            <button
+              type="button"
+              class="sh-act"
+              title="Add to My items"
+              aria-label="Add to My items"
+              onclick={() => store.addMyItemPrompt()}
+            >
+              +
+            </button>
           </div>
+          {#if !collapsed['work-myitems']}
+            {#if store.myItems.length === 0 && myItemsCustomTypes.length === 0}
+              <div class="empty-note">no saved items yet</div>
+            {/if}
+            {#each store.myItems.filter((it) => matchesWorkQuery(`${it.title} ${it.target} ${it.note ?? ''}`)) as it (it.id)}
+              <div class="wrow">
+                <div class="wrow-main">
+                  <span class="wtitle">{it.title}</span>
+                  {#if it.note || it.target}
+                    <span class="wsub">{it.note || it.target}</span>
+                  {/if}
+                </div>
+                <button
+                  type="button"
+                  class="wact"
+                  title="Start session on item"
+                  aria-label="Start session on My item"
+                  onclick={() =>
+                    store.startSessionOnWorkItem('other', 'My items', {
+                      id: it.id,
+                      title: it.title,
+                      url: /^https?:\/\//i.test(it.target) ? it.target : undefined,
+                      fields: it as unknown as Record<string, unknown>,
+                    })}
+                >
+                  ▶
+                </button>
+                <button
+                  type="button"
+                  class="wact"
+                  title="Remove from My items"
+                  aria-label="Remove from My items"
+                  onclick={() => store.removeMyItem(it.id)}
+                >
+                  ×
+                </button>
+              </div>
+            {/each}
+            {#each myItemsCustomTypes as mwt (mwt.id)}
+              {@const mst = store.workSections[mwt.id]}
+              <div class="myitems-sub">
+                <span class="dim">{mwt.label}</span>
+                <button
+                  type="button"
+                  class="sh-act"
+                  title="Refresh {mwt.label}"
+                  onclick={() => store.refreshWorkSection(mwt.id, true)}
+                >
+                  ↻
+                </button>
+              </div>
+              {#each (mst?.rows ?? []).filter((r) => matchesWorkQuery(`${r.id} ${r.title}`)) as row (row.id)}
+                <div class="wrow" class:dimmed={Boolean(mst?.error)}>
+                  <div class="wrow-main">
+                    <span class="wtitle">{row.title}</span>
+                    <span class="wsub">{row.id}</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="wact"
+                    title="Start session on {row.id}"
+                    onclick={() => store.startSessionOnWorkItem(mwt.id, mwt.label, row)}
+                  >
+                    ▶
+                  </button>
+                </div>
+              {/each}
+            {/each}
+          {/if}
+        {/if}
+
+        <!-- 3. Configured custom Work types (WRK-01..09, CL-05..07) -->
+        {#each sectionCustomTypes as wt (wt.id)}
+          {@const st = store.workSections[wt.id]}
+          {@const rows = (st?.rows ?? []).filter((r) => matchesWorkQuery(`${r.id} ${r.title}`))}
+          <div class="sh-row">
+            <button type="button" class="sh" onclick={() => toggleSec(`wt-${wt.id}`)}>
+              <Icon name={collapsed[`wt-${wt.id}`] ? 'chevron_right' : 'chevron_down'} size={12} />
+              <Icon name={wt.icon} size={12} fallbackKind={wt.kind} />
+              <span class="sh-name">{wt.label}</span>
+              {#if st?.stillReadingFlash}
+                <span class="wtag">still reading…</span>
+              {:else if st?.reading}
+                <span class="wtag">reading…</span>
+              {:else if st?.error}
+                <span class="wtag err">{errorHeaderTag(st.error.code)}</span>
+              {:else}
+                <span class="sh-c">{rows.length}</span>
+              {/if}
+            </button>
+            <button
+              type="button"
+              class="sh-act"
+              title="Refresh {wt.label}"
+              aria-label="Refresh {wt.label}"
+              onclick={() => store.refreshWorkSection(wt.id, true)}
+            >
+              ↻
+            </button>
+          </div>
+          {#if !collapsed[`wt-${wt.id}`]}
+            {#if st?.error}
+              <div class="werr-bar">
+                <span class="werr-msg">{st.error.message}</span>
+                <button
+                  type="button"
+                  class="mini-btn"
+                  onclick={() => store.refreshWorkSection(wt.id, true)}
+                >
+                  Retry
+                </button>
+              </div>
+            {/if}
+            {#if rows.length === 0 && !st?.reading}
+              <div class="empty-note">
+                {wt.needsReview ? 'needs review in Connectors' : 'no items yet'}
+              </div>
+            {:else}
+              {#each rows as row (row.id)}
+                <div
+                  class="wrow"
+                  class:dimmed={Boolean(st?.error)}
+                  role="button"
+                  tabindex="0"
+                  title={row.url || row.id}
+                  onclick={() => store.openWorkItemPreview(row)}
+                  onkeydown={(e) => e.key === 'Enter' && store.openWorkItemPreview(row)}
+                >
+                  <div class="wrow-main">
+                    <span class="wtitle">{row.title}</span>
+                    <span class="wsub">
+                      {row.id}{#if row.columns && row.columns.length > 0} · {row.columns.map((c) => c[1]).join(' · ')}{/if}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    class="wact"
+                    title="Start session on {row.id}"
+                    aria-label="Start session on {row.title}"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      store.startSessionOnWorkItem(wt.id, wt.label, row);
+                    }}
+                  >
+                    ▶
+                  </button>
+                  <button
+                    type="button"
+                    class="wact"
+                    title="Pin to My items"
+                    aria-label="Pin {row.title} to My items"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      store.pinWorkItemToMyItems(wt.label, row);
+                    }}
+                  >
+                    ＋
+                  </button>
+                </div>
+              {/each}
+            {/if}
+          {/if}
         {/each}
+
         <div class="work-empty">
-          <p>No custom work types yet. Add one in Settings ▸ Connectors or import a profile.</p>
+          {#if sectionCustomTypes.length === 0 && myItemsCustomTypes.length === 0}
+            <p>No custom work types yet. Add one in Connectors or import a profile.</p>
+          {/if}
           <div class="work-empty-btns">
             <button type="button" class="mini-btn" onclick={() => store.runCommand('file.add_work_type')}>
-              Add work type…
+              Manage connectors…
             </button>
-            <button type="button" class="mini-btn" onclick={() => store.runCommand('file.profile_import')}>
-              Import profile…
+            <button type="button" class="mini-btn" onclick={() => store.runCommand('work.add_item')}>
+              + My item
             </button>
           </div>
         </div>
@@ -721,6 +990,109 @@
   }
   .mini-btn:hover {
     background: var(--hover);
+  }
+  .sh-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding-right: 6px;
+  }
+  .sh-row .sh {
+    flex: 1;
+    min-width: 0;
+  }
+  .sh-act {
+    border: 0;
+    background: transparent;
+    color: var(--dim);
+    font-size: 12px;
+    padding: 2px 5px;
+    cursor: pointer;
+    border-radius: 3px;
+  }
+  .sh-act:hover {
+    background: var(--hover);
+    color: var(--fg);
+  }
+  .wtag {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--dim);
+    white-space: nowrap;
+  }
+  .wtag.err {
+    color: var(--danger-text);
+  }
+  .werr-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    color: var(--danger-text);
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+  }
+  .werr-msg {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wrow {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 8px 5px 14px;
+    cursor: pointer;
+    border-bottom: 1px solid var(--line);
+  }
+  .wrow:hover {
+    background: var(--hover);
+  }
+  .wrow.dimmed {
+    opacity: 0.6;
+  }
+  .wrow-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .wtitle {
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wsub {
+    font-size: 11px;
+    color: var(--dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wact {
+    border: 0;
+    background: transparent;
+    color: var(--dim);
+    font-size: 11.5px;
+    padding: 2px 5px;
+    cursor: pointer;
+    border-radius: 3px;
+    flex-shrink: 0;
+  }
+  .wact:hover {
+    background: var(--sel);
+    color: var(--fg);
+  }
+  .myitems-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 10px 2px 16px;
+    font-size: 11px;
   }
   .rail {
     width: 40px;

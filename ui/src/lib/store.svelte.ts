@@ -75,6 +75,12 @@ import {
   type WorkspaceTab,
 } from './tabs.ts';
 import type { UiMode } from './uimode.ts';
+import {
+  nextBackoffSeconds,
+  type GitRepoRow,
+  type MyItemRow,
+  type WorkSectionState,
+} from './work.ts';
 
 export type ThemeName = 'classic' | 'light' | 'dark' | 'hc';
 export type DensityMode = 'comfortable' | 'compact';
@@ -114,6 +120,15 @@ export interface WorkTypeSummary {
   source: string;
   visibleInSimple: boolean;
   builtin?: boolean;
+  enabled?: boolean;
+  placement?: string;
+  refreshMinutes?: number;
+  budgetSeconds?: number;
+  trusted?: boolean;
+  needsReview?: boolean;
+  hasItems?: boolean;
+  secrets?: { name: string; label?: string; required?: boolean; set: boolean; fingerprint?: string }[];
+  def?: Record<string, unknown>;
   health?: { state: string; message?: string };
 }
 
@@ -353,6 +368,13 @@ class AppStore {
   quotaSummary = $state<string | null>(null);
   workTypes = $state<WorkTypeSummary[]>([]);
 
+  // M7: Work mode & connectors state
+  gitRepos = $state<GitRepoRow[]>([]);
+  myItems = $state<MyItemRow[]>([]);
+  workSections = $state<Record<string, WorkSectionState>>({});
+  workFailures = $state<Record<string, number>>({});
+  private workRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
   // Screen reader live regions (A11Y-05, max 1 msg / 2 s)
   srPolite = $state('');
   srAssertive = $state('');
@@ -534,6 +556,10 @@ class AppStore {
       await this.refreshM3State();
       await this.refreshQuota(false);
       await this.refreshContextUsage();
+      await this.refreshMyItems();
+      if (this.leftMode === 'work') {
+        void this.refreshWorkModeData(false);
+      }
       if (this.activeTab?.kind === 'session') {
         await this.loadSessionData(this.activeTab.id);
       }
@@ -1971,6 +1997,284 @@ class AppStore {
   setLeftMode(mode: LeftMode): void {
     this.leftMode = mode;
     this.scheduleSaveWorkspace();
+    if (mode === 'work') {
+      void this.refreshWorkModeData(false);
+    }
+  }
+
+  // ---- M7: Work mode, Git repos, My items & Connectors ----
+
+  async refreshWorkTypes(): Promise<void> {
+    const wts = await call<WorkTypeSummary[]>('work_types_list').catch(() => []);
+    if (Array.isArray(wts)) {
+      const hasMy = this.myItems.length > 0;
+      this.workTypes = wts.map((w) => (w.id === 'other' ? { ...w, hasItems: hasMy } : w));
+    }
+    this.recomputeSourcesDown();
+  }
+
+  async refreshGitRepos(): Promise<void> {
+    const repos = await call<GitRepoRow[]>('work_git_repos').catch(() => []);
+    if (Array.isArray(repos)) {
+      this.gitRepos = repos;
+    }
+  }
+
+  async refreshMyItems(): Promise<void> {
+    const items = await call<MyItemRow[]>('my_items_list').catch(() => []);
+    if (Array.isArray(items)) {
+      this.myItems = items;
+      const hasMy = items.length > 0;
+      this.workTypes = this.workTypes.map((w) => (w.id === 'other' ? { ...w, hasItems: hasMy } : w));
+    }
+  }
+
+  async refreshWorkModeData(force = false): Promise<void> {
+    await Promise.all([this.refreshWorkTypes(), this.refreshGitRepos(), this.refreshMyItems()]);
+    for (const wt of this.workTypes) {
+      if (wt.builtin || wt.enabled === false) continue;
+      if (wt.placement === 'myItems' && !force) continue;
+      const cur = this.workSections[wt.id];
+      if (!force && cur && cur.lastGoodAt > 0) continue;
+      void this.refreshWorkSection(wt.id, force);
+    }
+  }
+
+  async refreshWorkSection(id: string, force = false): Promise<void> {
+    const prev: WorkSectionState = this.workSections[id] ?? {
+      reading: false,
+      rows: [],
+      lastGoodAt: 0,
+      error: null,
+      notices: [],
+    };
+    if (prev.reading) {
+      // WRK-05 / CT-05: flash "still reading…" rather than spawning duplicate call
+      this.workSections = {
+        ...this.workSections,
+        [id]: { ...prev, stillReadingFlash: true },
+      };
+      setTimeout(() => {
+        const cur = this.workSections[id];
+        if (cur?.stillReadingFlash) {
+          this.workSections = {
+            ...this.workSections,
+            [id]: { ...cur, stillReadingFlash: false },
+          };
+        }
+      }, 1500);
+      return;
+    }
+
+    this.workSections = {
+      ...this.workSections,
+      [id]: { ...prev, reading: true, stillReadingFlash: false },
+    };
+
+    try {
+      const res = await call<{
+        ok?: boolean;
+        rows?: WorkSectionState['rows'];
+        data?: unknown;
+        notices?: string[];
+        error?: { code?: string; message?: string; retryable?: boolean; retryAfterSeconds?: number };
+      }>('work_type_call', { id, verb: 'list', refresh: force });
+
+      if (res?.ok) {
+        const rawData = res.data as Record<string, unknown> | unknown[] | undefined;
+        let rows: WorkSectionState['rows'] = [];
+        if (Array.isArray(res.rows)) {
+          rows = res.rows;
+        } else if (Array.isArray(rawData)) {
+          rows = rawData as WorkSectionState['rows'];
+        } else if (rawData && Array.isArray(rawData.rows)) {
+          rows = rawData.rows as WorkSectionState['rows'];
+        } else if (rawData && Array.isArray(rawData.items)) {
+          rows = rawData.items as WorkSectionState['rows'];
+        }
+        this.workSections = {
+          ...this.workSections,
+          [id]: {
+            reading: false,
+            rows,
+            lastGoodAt: Date.now(),
+            error: null,
+            notices: Array.isArray(res.notices) ? res.notices : [],
+          },
+        };
+        this.workFailures = { ...this.workFailures, [id]: 0 };
+        const existingTimer = this.workRetryTimers.get(id);
+        if (existingTimer) {
+          clearTimeout(existingTimer);
+          this.workRetryTimers.delete(id);
+        }
+      } else {
+        // WRK-05 / CT-09: preserve last-good rows while flagging failure
+        const errCode = res?.error?.code ?? 'internal';
+        const errMsg = res?.error?.message ?? 'Connector call failed.';
+        const retryable = res?.error?.retryable ?? (errCode === 'unavailable' || errCode === 'timeout' || errCode === 'rate_limited');
+        const fails = (this.workFailures[id] ?? 0) + 1;
+        this.workFailures = { ...this.workFailures, [id]: fails };
+        this.workSections = {
+          ...this.workSections,
+          [id]: {
+            ...prev,
+            reading: false,
+            error: { code: errCode, message: errMsg, retryable },
+          },
+        };
+        const delaySec = nextBackoffSeconds(fails, retryable, res?.error?.retryAfterSeconds ?? 0);
+        if (delaySec !== null) {
+          const prevTimer = this.workRetryTimers.get(id);
+          if (prevTimer) clearTimeout(prevTimer);
+          this.workRetryTimers.set(
+            id,
+            setTimeout(() => {
+              this.workRetryTimers.delete(id);
+              void this.refreshWorkSection(id, true);
+            }, delaySec * 1000),
+          );
+        }
+      }
+    } catch (e) {
+      this.workSections = {
+        ...this.workSections,
+        [id]: {
+          ...prev,
+          reading: false,
+          error: { code: 'internal', message: String(e), retryable: true },
+        },
+      };
+    }
+    this.recomputeSourcesDown();
+  }
+
+  private recomputeSourcesDown(): void {
+    const down: string[] = [];
+    for (const wt of this.workTypes) {
+      if (wt.builtin) continue;
+      const st = this.workSections[wt.id];
+      if (st?.error) down.push(wt.label);
+    }
+    this.sourcesDown = down;
+  }
+
+  addMyItemPrompt(): void {
+    this.modal = {
+      id: 'add-my-item',
+      title: 'Add to My items',
+      body: 'Enter a title or full path / URL (for example "Release checklist | https://example.com/plan" or a folder path):',
+      inputLabel: 'Title or path',
+      inputValue: '',
+      buttons: [
+        { id: 'add', label: 'Add', primary: true, defaultFocus: true },
+        { id: 'cancel', label: 'Cancel' },
+      ],
+      onResult: async (btn, val) => {
+        this.modal = null;
+        if (btn !== 'add' || !val?.trim()) return;
+        const raw = val.trim();
+        const parts = raw.split('|').map((s) => s.trim());
+        const title = parts[0] || raw;
+        const target = parts[1] || raw;
+        const kind = /^https?:\/\//i.test(target) ? 'link' : /^[a-zA-Z]:[\\/]/.test(target) ? 'path' : 'note';
+        const items = await call<MyItemRow[]>('my_item_add', {
+          item: { id: '', kind, title, target, note: '', pinned: false, addedAt: Date.now() },
+        }).catch(() => null);
+        if (Array.isArray(items)) {
+          this.myItems = items;
+          this.workTypes = this.workTypes.map((w) => (w.id === 'other' ? { ...w, hasItems: items.length > 0 } : w));
+          this.showToast(`Added "${title}" to My items.`, 'ok');
+        }
+      },
+    };
+  }
+
+  async pinWorkItemToMyItems(
+    typeLabel: string,
+    row: { id: string; title: string; url?: string },
+  ): Promise<void> {
+    const items = await call<MyItemRow[]>('my_item_add', {
+      item: {
+        id: `pin-${row.id}`,
+        kind: row.url ? 'link' : 'item',
+        title: row.title,
+        target: row.url || row.id,
+        note: typeLabel,
+        pinned: true,
+        addedAt: Date.now(),
+      },
+    }).catch(() => null);
+    if (Array.isArray(items)) {
+      this.myItems = items;
+      this.workTypes = this.workTypes.map((w) => (w.id === 'other' ? { ...w, hasItems: items.length > 0 } : w));
+      this.showToast(`Pinned "${row.title}" to My items.`, 'ok');
+    }
+  }
+
+  async removeMyItem(id: string): Promise<void> {
+    const items = await call<MyItemRow[]>('my_item_remove', { id }).catch(() => null);
+    if (Array.isArray(items)) {
+      this.myItems = items;
+      this.workTypes = this.workTypes.map((w) => (w.id === 'other' ? { ...w, hasItems: items.length > 0 } : w));
+    }
+  }
+
+  async startSessionOnWorkItem(
+    typeId: string,
+    typeLabel: string,
+    row: { id: string; title: string; url?: string; fields?: Record<string, unknown> },
+  ): Promise<void> {
+    try {
+      const snap = await call<{ folder: string; itemFile: string }>('work_item_snapshot', {
+        typeId,
+        itemId: row.id,
+        title: row.title,
+        item: row.fields ?? row,
+      });
+      const id = `new-${Date.now()}`;
+      this.draftSettings = {
+        ...this.draftSettings,
+        [id]: {
+          cwd: snap.folder,
+          name: `${row.id} · ${row.title}`.slice(0, 64),
+          nameEdited: true,
+          policy: this.selectedPolicy,
+          model: this.selectedModel || 'auto',
+          effort: this.selectedEffort,
+          agent: this.selectedAgent,
+          engine: this.defaultEngine,
+        },
+      };
+      this.composerChips = {
+        ...this.composerChips,
+        [id]: [{ id: `chip-${row.id}`, kind: 'file', label: `${typeLabel}: ${row.id}`, value: snap.itemFile }],
+      };
+      const tab: WorkspaceTab = {
+        id,
+        kind: 'draft',
+        title: `${row.id} · ${row.title}`.slice(0, 48),
+        edited: false,
+      };
+      this.tabs = [...this.tabs, tab];
+      this.selectTab(id);
+      this.startHereState = { ...this.startHereState, skillOrConnectorTried: true };
+      this.scheduleSaveWorkspace();
+      this.showToast(`Item snapshot saved to ${snap.itemFile}`, 'ok');
+    } catch (e) {
+      this.showToast(`Could not prepare item folder: ${String(e)}`, 'error');
+    }
+  }
+
+  openWorkItemPreview(row: { id: string; title: string; url?: string }): void {
+    if (row.url && /^https?:\/\//i.test(row.url)) {
+      this.openArtifact({
+        label: row.title,
+        kind: 'url',
+        value: row.url,
+        origin: 'work',
+      });
+    }
   }
 
   setComposerHeight(px: number): void {
@@ -2327,9 +2631,19 @@ class AppStore {
         break;
       case 'view.refresh':
         await this.refreshSessions();
+        if (this.leftMode === 'work') {
+          await this.refreshWorkModeData(true);
+        }
         if (this.activeTab?.kind === 'session') {
           await this.loadSessionData(this.activeTab.id);
         }
+        break;
+      case 'file.add_work_type':
+      case 'work.connectors':
+        this.openViewTab('connectors', 'Connectors');
+        break;
+      case 'work.add_item':
+        this.addMyItemPrompt();
         break;
       case 'file.open_folder':
         this.openProjectFolderDialog();

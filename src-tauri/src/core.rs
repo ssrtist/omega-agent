@@ -4,6 +4,7 @@ use crate::config::{
     apply_set_config, atomic_write_json, default_workspace_root, expand_tilde, load_config_at,
     load_global_at, load_workspace_at, save_global_at, save_workspace_at,
 };
+use crate::connectors::{ConnectorRuntime, WorkTypeDef};
 use crate::engine::agy::{AgyBackend, PrintTurnArgs};
 use crate::engine::{EngineBackend, EngineResolveInfo};
 use crate::models::{effective_model, get_or_refresh_models, is_valid_agent_name, models_to_json};
@@ -110,6 +111,7 @@ pub struct Core {
     pub permask: PermBroker,
     pub ask_mgr: AskManager,
     pub acp_pool: AcpPool,
+    pub connectors: Arc<ConnectorRuntime>,
     pub inner: Mutex<Inner>,
 }
 
@@ -166,6 +168,16 @@ impl Core {
             Arc::clone(&emit),
         );
 
+        let conn_conc = config
+            .get("connectorConcurrency")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(4) as usize;
+        let connectors = Arc::new(ConnectorRuntime::new(
+            sh_home.clone(),
+            workspace.clone(),
+            conn_conc,
+        ));
+
         Self {
             sh_home,
             workspace,
@@ -176,6 +188,7 @@ impl Core {
             permask,
             ask_mgr,
             acp_pool,
+            connectors,
             inner: Mutex::new(Inner {
                 acp_cap: 8,
                 ..Inner::default()
@@ -205,6 +218,7 @@ impl Core {
         self.acp_pool.shutdown_all();
         self.ask_mgr.stop();
         self.permask.stop();
+        self.connectors.flush_expired_deletes(true);
     }
 
     fn queue_snapshot_locked(g: &Inner, id: &str) -> Value {
@@ -1769,12 +1783,7 @@ impl Core {
                 Ok(val)
             }
             "work_types_list" => {
-                let global = load_global_at(&self.sh_home);
-                let mut list: Vec<Value> = global
-                    .get("workTypes")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default();
+                let mut list = self.connectors.list_summaries();
                 list.push(json!({
                     "id": "repos",
                     "label": "Git repos",
@@ -1785,6 +1794,8 @@ impl Core {
                     "budgetSeconds": 30,
                     "visibleInSimple": true,
                     "builtin": true,
+                    "enabled": true,
+                    "trusted": true,
                     "health": { "state": "ok", "at": now_epoch_ms() }
                 }));
                 list.push(json!({
@@ -1797,9 +1808,112 @@ impl Core {
                     "budgetSeconds": 30,
                     "visibleInSimple": false,
                     "builtin": true,
+                    "enabled": true,
+                    "trusted": true,
                     "health": { "state": "ok", "at": now_epoch_ms() }
                 }));
                 Ok(Value::Array(list))
+            }
+            "work_type_save" => {
+                let def_val = args.get("def").cloned().ok_or("missing def")?;
+                let approve = args.get("approve").and_then(|v| v.as_bool()).unwrap_or(false);
+                let def: WorkTypeDef =
+                    serde_json::from_value(def_val).map_err(|e| format!("Invalid work type: {e}"))?;
+                let saved = self.connectors.save_def(def, approve)?;
+                Ok(serde_json::to_value(saved).unwrap_or(json!({ "ok": true })))
+            }
+            "work_type_remove" => {
+                let id = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
+                let removed = self.connectors.remove_def_with_undo(id)?;
+                Ok(json!({ "removed": removed }))
+            }
+            "work_type_undo_remove" => {
+                let id = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
+                let restored = self.connectors.undo_remove_def(id)?;
+                Ok(json!({ "restored": restored }))
+            }
+            "work_type_call" => {
+                let id = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
+                let verb = args.get("verb").and_then(|v| v.as_str()).unwrap_or("list");
+                let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
+                let refresh = args.get("refresh").and_then(|v| v.as_bool()).unwrap_or(false);
+                let defs = self.connectors.list_defs();
+                let def = defs
+                    .into_iter()
+                    .find(|d| d.id == id)
+                    .ok_or_else(|| format!("Unknown work type '{id}'."))?;
+                if def.source == "cli" {
+                    if verb == "list" && def.kind == "list" {
+                        Ok(self.connectors.list_cli_paginated(&def, refresh))
+                    } else {
+                        Ok(self.connectors.invoke_cli(&def, verb, &params, refresh))
+                    }
+                } else {
+                    Ok(json!({
+                        "ok": false,
+                        "error": { "code": "unsupported", "message": "Web adapter arrives in Milestone 8." }
+                    }))
+                }
+            }
+            "work_secret_set" => {
+                let type_id = args.get("typeId").and_then(|v| v.as_str()).ok_or("missing typeId")?;
+                let name = args.get("name").and_then(|v| v.as_str()).ok_or("missing name")?;
+                let value = args.get("value").and_then(|v| v.as_str()).ok_or("missing value")?;
+                let fp = crate::secrets::write_secret(type_id, name, value)?;
+                Ok(json!({ "set": true, "fingerprint": fp }))
+            }
+            "work_secret_delete" => {
+                let type_id = args.get("typeId").and_then(|v| v.as_str()).ok_or("missing typeId")?;
+                let name = args.get("name").and_then(|v| v.as_str()).ok_or("missing name")?;
+                crate::secrets::delete_secret(type_id, name);
+                Ok(json!({ "deleted": true }))
+            }
+            "work_git_repos" => {
+                let roots: Vec<String> = self
+                    .config
+                    .get("repoRoots")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Ok(json!(crate::work::list_git_repos(&self.workspace, &roots)))
+            }
+            "my_items_list" => Ok(crate::work::my_items_to_json(&crate::work::list_my_items(
+                &self.sh_home,
+            ))),
+            "my_item_add" => {
+                let raw = args.get("item").cloned().ok_or("missing item")?;
+                let mut item: crate::work::MyItem =
+                    serde_json::from_value(raw).map_err(|e| format!("Invalid item: {e}"))?;
+                if item.id.is_empty() {
+                    item.id = format!("mi-{}", now_epoch_ms());
+                }
+                if item.added_at == 0 {
+                    item.added_at = now_epoch_ms();
+                }
+                let all = crate::work::add_my_item(&self.sh_home, item)?;
+                Ok(crate::work::my_items_to_json(&all))
+            }
+            "my_item_remove" => {
+                let id = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
+                let all = crate::work::remove_my_item(&self.sh_home, id)?;
+                Ok(crate::work::my_items_to_json(&all))
+            }
+            "work_item_snapshot" => {
+                let type_id = args.get("typeId").and_then(|v| v.as_str()).ok_or("missing typeId")?;
+                let item_id = args.get("itemId").and_then(|v| v.as_str()).ok_or("missing itemId")?;
+                let title = args.get("title").and_then(|v| v.as_str()).unwrap_or(item_id);
+                let payload = args.get("item").cloned().unwrap_or_else(|| json!({}));
+                let folder = ensure_item_folder(&self.workspace, type_id, item_id, title)?;
+                let item_file = folder.join("item.json");
+                atomic_write_json(&item_file, &payload)?;
+                Ok(json!({
+                    "folder": folder.to_string_lossy().to_string(),
+                    "itemFile": item_file.to_string_lossy().to_string()
+                }))
             }
             // Explicitly no `quit` in `call` dispatcher (03 §3.3)
             other => Err(format!("unknown command: {other}")),

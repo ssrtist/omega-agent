@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import AttentionDrawer from './components/AttentionDrawer.svelte';
   import Composer from './components/Composer.svelte';
+  import ConnectorsEditor from './components/ConnectorsEditor.svelte';
   import ConversationView from './components/ConversationView.svelte';
   import FileMenu from './components/FileMenu.svelte';
   import HintCard from './components/HintCard.svelte';
@@ -382,6 +383,8 @@
           {#key store.activeTab.id}
             <TerminalTab tab={store.activeTab} />
           {/key}
+        {:else if store.activeTab?.kind === 'view' && store.activeTab.viewId === 'connectors'}
+          <ConnectorsEditor />
         {:else if store.activeTab}
           <div class="tab-placeholder">
             <h2>{store.activeTab.title}</h2>
