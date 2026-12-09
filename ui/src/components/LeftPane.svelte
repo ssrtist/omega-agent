@@ -626,14 +626,17 @@
               </div>
             {:else}
               {#each rows as row (row.id)}
+                {@const isTriaged = Boolean(store.triageEntries[`${wt.id}/${row.id}`])}
+                {@const isUnread = wt.kind === 'email' && Boolean((row.fields as Record<string, unknown> | undefined)?.unread)}
                 <div
                   class="wrow"
-                  class:dimmed={Boolean(st?.error)}
+                  class:dimmed={Boolean(st?.error) || isTriaged}
+                  class:unread={isUnread}
                   role="button"
                   tabindex="0"
                   title={row.url || row.id}
-                  onclick={() => store.openWorkItemPreview(row)}
-                  onkeydown={(e) => e.key === 'Enter' && store.openWorkItemPreview(row)}
+                  onclick={() => store.openWorkItem(wt, row)}
+                  onkeydown={(e) => e.key === 'Enter' && store.openWorkItem(wt, row)}
                 >
                   <div class="wrow-main">
                     <span class="wtitle">{row.title}</span>
@@ -1051,7 +1054,10 @@
     background: var(--hover);
   }
   .wrow.dimmed {
-    opacity: 0.6;
+    opacity: 0.55;
+  }
+  .wrow.unread .wtitle {
+    font-weight: 700;
   }
   .wrow-main {
     flex: 1;

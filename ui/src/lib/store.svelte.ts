@@ -368,11 +368,16 @@ class AppStore {
   quotaSummary = $state<string | null>(null);
   workTypes = $state<WorkTypeSummary[]>([]);
 
-  // M7: Work mode & connectors state
+  // M7 & M8: Work mode, connectors, triage & work notifications state
   gitRepos = $state<GitRepoRow[]>([]);
   myItems = $state<MyItemRow[]>([]);
   workSections = $state<Record<string, WorkSectionState>>({});
   workFailures = $state<Record<string, number>>({});
+  triageEntries = $state<Record<string, { state: string; setAt?: number }>>({});
+  workNotifications = $state<
+    Record<string, { typeId: string; label: string; count: number; latestTitle: string; latestAt: number; newestId?: string }>
+  >({});
+  notifyWorkToasts = $state(true);
   private workRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   // Screen reader live regions (A11Y-05, max 1 msg / 2 s)
@@ -557,6 +562,7 @@ class AppStore {
       await this.refreshQuota(false);
       await this.refreshContextUsage();
       await this.refreshMyItems();
+      await this.refreshTriage();
       if (this.leftMode === 'work') {
         void this.refreshWorkModeData(false);
       }
@@ -1452,7 +1458,7 @@ class AppStore {
       relays: this.relays,
       stalledIds,
       failedRetryable,
-      newWorkTypes: [],
+      newWorkTypes: Object.values(this.workNotifications).filter((n) => n.count > 0),
       nowMs: now,
     });
   }
@@ -1475,9 +1481,27 @@ class AppStore {
       case 'open_relay':
         await this.openSession({ id: row.targetId, name: row.title });
         break;
-      case 'open_work':
+      case 'open_work': {
         this.setLeftMode('work');
+        if (this.leftRail) this.toggleLeftPane();
+        const tid = row.targetId;
+        const notif = this.workNotifications[tid];
+        if (notif) {
+          const next = { ...this.workNotifications };
+          delete next[tid];
+          this.workNotifications = next;
+          await call('work_notify_opened', { typeId: tid }).catch(() => {});
+          const wt = this.workTypes.find((w) => w.id === tid);
+          if (wt && notif.newestId) {
+            const st = this.workSections[tid];
+            const found = st?.rows.find((r) => r.id === notif.newestId);
+            if (found) {
+              await this.openWorkItem(wt, found);
+            }
+          }
+        }
         break;
+      }
     }
   }
 
@@ -1522,8 +1546,12 @@ class AppStore {
 
   openArtifact(art: Omit<ArtifactEntry, 'id'>): void {
     const existing = this.artifactList.find((a) => a.kind === art.kind && a.value === art.value);
-    const entry: ArtifactEntry = existing ?? { ...art, id: `art-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` };
-    if (!existing) {
+    const entry: ArtifactEntry = existing
+      ? { ...existing, ...art, id: existing.id }
+      : { ...art, id: `art-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` };
+    if (existing) {
+      this.artifactList = this.artifactList.map((a) => (a.id === entry.id ? entry : a));
+    } else {
       this.artifactList = [entry, ...this.artifactList].slice(0, 30);
     }
     this.selectArtifact(entry);
@@ -1586,14 +1614,8 @@ class AppStore {
       });
       return;
     }
-    if (cls.kind === 'item') {
-      this.openArtifact({
-        kind: 'item',
-        label: label || cls.target,
-        value: cls.target,
-        origin: `Work item (${cls.typeId ?? ''})`,
-        data: { typeId: cls.typeId, itemId: cls.itemId, link: cls.target },
-      });
+    if (cls.kind === 'item' && cls.typeId && cls.itemId) {
+      void this.openItemLink(cls.typeId, cls.itemId, label || cls.target);
       return;
     }
     if (cls.kind === 'session') {
@@ -2071,14 +2093,19 @@ class AppStore {
       [id]: { ...prev, reading: true, stillReadingFlash: false },
     };
 
+    const wtDef = this.workTypes.find((w) => w.id === id);
+    const listVerb = wtDef?.kind === 'messages' ? 'conversations' : 'list';
+
     try {
       const res = await call<{
         ok?: boolean;
         rows?: WorkSectionState['rows'];
         data?: unknown;
+        cached?: boolean;
+        cachedAt?: number;
         notices?: string[];
         error?: { code?: string; message?: string; retryable?: boolean; retryAfterSeconds?: number };
-      }>('work_type_call', { id, verb: 'list', refresh: force });
+      }>('work_type_call', { id, verb: listVerb, refresh: force });
 
       if (res?.ok) {
         const rawData = res.data as Record<string, unknown> | unknown[] | undefined;
@@ -2092,12 +2119,22 @@ class AppStore {
         } else if (rawData && Array.isArray(rawData.items)) {
           rows = rawData.items as WorkSectionState['rows'];
         }
+        // Normalize email/message rows so every row has `title`
+        const normalizedRows = rows.map((r) => {
+          const rec = r as unknown as Record<string, unknown>;
+          return {
+            ...r,
+            id: String(rec.id ?? ''),
+            title: String(rec.title ?? rec.subject ?? rec.id ?? ''),
+            fields: (rec.fields as Record<string, unknown>) ?? rec,
+          };
+        });
         this.workSections = {
           ...this.workSections,
           [id]: {
             reading: false,
-            rows,
-            lastGoodAt: Date.now(),
+            rows: normalizedRows,
+            lastGoodAt: res.cachedAt ?? Date.now(),
             error: null,
             notices: Array.isArray(res.notices) ? res.notices : [],
           },
@@ -2107,6 +2144,52 @@ class AppStore {
         if (existingTimer) {
           clearTimeout(existingTimer);
           this.workRetryTimers.delete(id);
+        }
+        // NT-01..09: observe new items for notifications & Attention Center Work group
+        if (wtDef && !wtDef.builtin) {
+          const notifyMode = String((wtDef.def as Record<string, unknown> | undefined)?.notify ?? (wtDef.kind === 'list' ? 'off' : 'unread'));
+          if (notifyMode && notifyMode !== 'off') {
+            const candidates = normalizedRows.map((r) => {
+              const f = (r.fields ?? {}) as Record<string, unknown>;
+              const from = (f.from ?? {}) as { name?: string };
+              return {
+                id: r.id,
+                title: r.title,
+                sender: String(from.name ?? ''),
+                unread: f.unread !== undefined ? Boolean(f.unread) : true,
+                isNoise: false,
+                isTriaged: Boolean(this.triageEntries[`${id}/${r.id}`]),
+                isOwn: false,
+                filterMatched: true,
+              };
+            });
+            const dec = await call<{
+              attentionCount?: number;
+              attentionLabel?: string;
+              newestId?: string;
+            }>('work_notify_observe', {
+              typeId: id,
+              label: wtDef.label,
+              notify: notifyMode,
+              masterEnabled: this.notifyWorkToasts,
+              appInFront: typeof document !== 'undefined' ? !document.hidden : true,
+              items: candidates,
+            }).catch(() => null);
+            if (dec && (dec.attentionCount ?? 0) > 0) {
+              const latestRow = normalizedRows.find((r) => r.id === dec.newestId) ?? normalizedRows[0];
+              this.workNotifications = {
+                ...this.workNotifications,
+                [id]: {
+                  typeId: id,
+                  label: wtDef.label,
+                  count: dec.attentionCount ?? 0,
+                  latestTitle: latestRow?.title ?? '',
+                  latestAt: Date.now(),
+                  newestId: dec.newestId,
+                },
+              };
+            }
+          }
         }
       } else {
         // WRK-05 / CT-09: preserve last-good rows while flagging failure
@@ -2275,6 +2358,222 @@ class AppStore {
         origin: 'work',
       });
     }
+  }
+
+  async refreshTriage(): Promise<void> {
+    const res = await call<{ entries?: Record<string, { state: string; setAt?: number }> }>('triage_get').catch(
+      () => null,
+    );
+    if (res?.entries) {
+      this.triageEntries = res.entries;
+    }
+  }
+
+  async setItemTriage(typeId: string, itemId: string, state: string | null): Promise<void> {
+    const res = await call<{ entries?: Record<string, { state: string; setAt?: number }> }>('triage_set', {
+      typeId,
+      itemId,
+      state: state ?? 'clear',
+    }).catch(() => null);
+    if (res?.entries) {
+      this.triageEntries = res.entries;
+    }
+  }
+
+  async openWorkItem(
+    wt: WorkTypeSummary,
+    row: { id: string; title: string; url?: string; fields?: Record<string, unknown> },
+  ): Promise<void> {
+    if (wt.kind === 'list') {
+      this.openWorkItemPreview(row);
+      return;
+    }
+
+    if (wt.kind === 'email') {
+      // WC-04: Instant reopen from DPAPI cache while live `get` refreshes in background
+      const cached = await call<{ hit?: boolean; cachedAt?: number; payload?: Record<string, unknown> }>(
+        'work_cache_read',
+        { typeId: wt.id, itemId: row.id, isConv: false },
+      ).catch(() => null);
+      if (cached?.hit && cached.payload) {
+        this.openArtifact({
+          kind: 'email',
+          label: String(cached.payload.subject ?? row.title),
+          value: `item:${wt.id}/${row.id}`,
+          origin: wt.label,
+          data: {
+            typeId: wt.id,
+            typeLabel: wt.label,
+            itemId: row.id,
+            item: { ...(row.fields ?? {}), ...cached.payload },
+            cachedAt: cached.cachedAt ?? null,
+          },
+        });
+      }
+
+      type EmailGetRes = {
+        ok?: boolean;
+        item?: Record<string, unknown>;
+        cached?: boolean;
+        cachedAt?: number;
+        offlineError?: { message?: string };
+        error?: { code?: string; message?: string };
+      };
+      const res: EmailGetRes = await call<EmailGetRes>('work_type_call', {
+        id: wt.id,
+        verb: 'get',
+        params: { id: row.id },
+      }).catch((e): EmailGetRes => ({
+        ok: false,
+        error: { code: 'internal', message: String(e) },
+      }));
+
+      if (res?.ok && res.item) {
+        this.openArtifact({
+          kind: 'email',
+          label: String(res.item.subject ?? row.title),
+          value: `item:${wt.id}/${row.id}`,
+          origin: wt.label,
+          data: {
+            typeId: wt.id,
+            typeLabel: wt.label,
+            itemId: row.id,
+            item: { ...(row.fields ?? {}), ...res.item },
+            cachedAt: res.cached ? res.cachedAt ?? Date.now() : null,
+            offlineReason: res.offlineError?.message ?? '',
+          },
+        });
+      } else if (res?.error?.code === 'not_found') {
+        this.showToast(`This message is no longer available from ${wt.label}.`, 'warn');
+      } else if (!cached?.hit) {
+        this.showToast(res?.error?.message ?? `Could not open message from ${wt.label}.`, 'error');
+      }
+      return;
+    }
+
+    if (wt.kind === 'messages') {
+      type MsgRes = {
+        ok?: boolean;
+        rows?: unknown[];
+        cached?: boolean;
+        cachedAt?: number;
+        offlineError?: { message?: string };
+        error?: { message?: string };
+      };
+      const res: MsgRes = await call<MsgRes>('work_type_call', {
+        id: wt.id,
+        verb: 'messages',
+        params: { convId: row.id },
+      }).catch((e): MsgRes => ({
+        ok: false,
+        error: { message: String(e) },
+      }));
+      if (res?.ok) {
+        this.openArtifact({
+          kind: 'messages',
+          label: row.title,
+          value: `item:${wt.id}/${row.id}`,
+          origin: wt.label,
+          data: {
+            typeId: wt.id,
+            typeLabel: wt.label,
+            convId: row.id,
+            title: row.title,
+            messages: Array.isArray(res.rows) ? res.rows : [],
+            cachedAt: res.cached ? res.cachedAt ?? Date.now() : null,
+            offlineReason: res.offlineError?.message ?? '',
+          },
+        });
+      } else {
+        this.showToast(res?.error?.message ?? 'Could not load conversation.', 'error');
+      }
+    }
+  }
+
+  async openItemLink(typeId: string, itemId: string, fallbackLabel: string): Promise<void> {
+    type ResolveRes = {
+      ok?: boolean;
+      kind?: string;
+      typeId?: string;
+      label?: string;
+      cached?: boolean;
+      cachedAt?: number;
+      item?: Record<string, unknown>;
+      message?: string;
+    };
+    const res: ResolveRes = await call<ResolveRes>('work_item_resolve', {
+      typeId,
+      itemId,
+    }).catch((e): ResolveRes => ({
+      ok: false,
+      message: String(e),
+    }));
+    if (!res?.ok) {
+      this.showToast(res?.message ?? `Could not open item:${typeId}/${itemId}.`, 'warn');
+      return;
+    }
+    if (res.kind === 'email') {
+      this.openArtifact({
+        kind: 'email',
+        label: String(res.item?.subject ?? fallbackLabel),
+        value: `item:${typeId}/${itemId}`,
+        origin: res.label ?? typeId,
+        data: {
+          typeId,
+          typeLabel: res.label ?? typeId,
+          itemId,
+          item: res.item ?? {},
+          cachedAt: res.cached ? res.cachedAt ?? null : null,
+        },
+      });
+    } else if (res.kind === 'messages') {
+      const msgs = Array.isArray(res.item)
+        ? res.item
+        : Array.isArray((res.item as Record<string, unknown>)?.messages)
+          ? ((res.item as Record<string, unknown>).messages as unknown[])
+          : [];
+      this.openArtifact({
+        kind: 'messages',
+        label: fallbackLabel,
+        value: `item:${typeId}/${itemId}`,
+        origin: res.label ?? typeId,
+        data: {
+          typeId,
+          typeLabel: res.label ?? typeId,
+          convId: itemId,
+          title: fallbackLabel,
+          messages: msgs,
+          cachedAt: res.cached ? res.cachedAt ?? null : null,
+        },
+      });
+    } else {
+      this.openArtifact({
+        kind: 'item',
+        label: fallbackLabel,
+        value: `item:${typeId}/${itemId}`,
+        origin: res.label ?? typeId,
+        data: res.item ?? {},
+      });
+    }
+  }
+
+  clearTypeWorkCachePrompt(typeId: string, label: string): void {
+    this.modal = {
+      id: 'clear-work-cache',
+      title: `Clear cache for ${label}`,
+      body: `Clear the cached items of ${label}? They are read again from the source when you open them.`,
+      buttons: [
+        { id: 'clear', label: 'Clear', danger: true },
+        { id: 'cancel', label: 'Cancel', defaultFocus: true },
+      ],
+      onResult: async (btn) => {
+        this.modal = null;
+        if (btn === 'clear') {
+          await call('work_cache_clear', { typeId }).catch(() => {});
+          this.showToast(`Cleared cached items for ${label}.`, 'ok');
+        }
+      },
+    };
   }
 
   setComposerHeight(px: number): void {

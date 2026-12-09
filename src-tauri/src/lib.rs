@@ -18,7 +18,10 @@ pub mod sessions;
 pub mod shellperm;
 pub mod shellrun;
 pub mod titlebar;
+pub mod triage;
+pub mod webconn;
 pub mod work;
+pub mod workcache;
 pub mod workspace;
 
 use crate::config::{load_config_at, load_global_at, sh_home};

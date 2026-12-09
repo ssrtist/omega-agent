@@ -112,6 +112,7 @@ pub struct Core {
     pub ask_mgr: AskManager,
     pub acp_pool: AcpPool,
     pub connectors: Arc<ConnectorRuntime>,
+    pub notify_tracker: Mutex<crate::triage::NewItemTracker>,
     pub inner: Mutex<Inner>,
 }
 
@@ -189,6 +190,7 @@ impl Core {
             ask_mgr,
             acp_pool,
             connectors,
+            notify_tracker: Mutex::new(crate::triage::NewItemTracker::default()),
             inner: Mutex::new(Inner {
                 acp_cap: 8,
                 ..Inner::default()
@@ -1842,18 +1844,255 @@ impl Core {
                     .into_iter()
                     .find(|d| d.id == id)
                     .ok_or_else(|| format!("Unknown work type '{id}'."))?;
-                if def.source == "cli" {
-                    if verb == "list" && def.kind == "list" {
-                        Ok(self.connectors.list_cli_paginated(&def, refresh))
+                let live_res = if def.source == "cli" {
+                    let r = if verb == "list" && def.kind == "list" {
+                        self.connectors.list_cli_paginated(&def, refresh)
                     } else {
-                        Ok(self.connectors.invoke_cli(&def, verb, &params, refresh))
+                        self.connectors.invoke_cli(&def, verb, &params, refresh)
+                    };
+                    // Write successful CLI email/messages results to DPAPI work cache (WC-01..05)
+                    if r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+                        && (def.kind == "email" || def.kind == "messages")
+                    {
+                        let cdays = if def.cache_days == 0 { 30 } else { def.cache_days };
+                        let cmax = if def.cache_max_mb == 0 { 200 } else { def.cache_max_mb };
+                        if verb == "list" || verb == "conversations" {
+                            let _ = crate::workcache::write_entry(
+                                &self.sh_home,
+                                &def.id,
+                                "__list__",
+                                &def.kind,
+                                def.kind == "messages",
+                                &r,
+                                cdays,
+                                cmax,
+                                None,
+                            );
+                        } else if verb == "get" {
+                            if let Some(mid) = params.get("id").and_then(|v| v.as_str()) {
+                                let payload = r.get("item").or_else(|| r.get("data")).unwrap_or(&r);
+                                let _ = crate::workcache::write_entry(
+                                    &self.sh_home,
+                                    &def.id,
+                                    mid,
+                                    &def.kind,
+                                    false,
+                                    payload,
+                                    cdays,
+                                    cmax,
+                                    None,
+                                );
+                            }
+                        } else if verb == "messages" {
+                            if let Some(cid) = params.get("convId").and_then(|v| v.as_str()) {
+                                let _ = crate::workcache::write_entry(
+                                    &self.sh_home,
+                                    &def.id,
+                                    cid,
+                                    &def.kind,
+                                    true,
+                                    &r,
+                                    cdays,
+                                    cmax,
+                                    None,
+                                );
+                            }
+                        }
                     }
+                    r
                 } else {
-                    Ok(json!({
-                        "ok": false,
-                        "error": { "code": "unsupported", "message": "Web adapter arrives in Milestone 8." }
-                    }))
+                    crate::webconn::call_web_verb(&self.sh_home, &def, verb, &params)
+                };
+
+                // WC-03 / WC-05 / WC-10: Offline fallback to DPAPI work cache on non-not_found failure
+                let is_ok = live_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                let err_code = live_res
+                    .get("error")
+                    .and_then(|e| e.get("code"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !is_ok && err_code != "not_found" && (def.kind == "email" || def.kind == "messages") {
+                    let cache_key = match verb {
+                        "list" | "conversations" => Some(("__list__", def.kind == "messages")),
+                        "get" => params.get("id").and_then(|v| v.as_str()).map(|s| (s, false)),
+                        "messages" => params.get("convId").and_then(|v| v.as_str()).map(|s| (s, true)),
+                        _ => None,
+                    };
+                    if let Some((ck, is_conv)) = cache_key {
+                        if let Some(env) = crate::workcache::read_entry(&self.sh_home, &def.id, ck, is_conv, true, None) {
+                            let mut out = json!({
+                                "ok": true,
+                                "cached": true,
+                                "cachedAt": env.fetched_at,
+                                "offlineError": live_res.get("error").cloned()
+                            });
+                            if verb == "get" {
+                                out["item"] = env.payload;
+                            } else if let Some(rows) = env.payload.get("rows").or_else(|| env.payload.get("messages")) {
+                                out["rows"] = rows.clone();
+                                if let Some(meta) = env.payload.get("meta") {
+                                    out["meta"] = meta.clone();
+                                }
+                            } else {
+                                out["item"] = env.payload;
+                            }
+                            return Ok(out);
+                        }
+                    }
                 }
+                Ok(live_res)
+            }
+            "work_cache_read" => {
+                let type_id = args.get("typeId").and_then(|v| v.as_str()).ok_or("missing typeId")?;
+                let item_id = args.get("itemId").and_then(|v| v.as_str()).unwrap_or("__list__");
+                let is_conv = args.get("isConv").and_then(|v| v.as_bool()).unwrap_or(false);
+                if let Some(env) = crate::workcache::read_entry(&self.sh_home, type_id, item_id, is_conv, true, None) {
+                    Ok(json!({ "hit": true, "cachedAt": env.fetched_at, "payload": env.payload }))
+                } else {
+                    Ok(json!({ "hit": false }))
+                }
+            }
+            "work_cache_clear" => {
+                if let Some(tid) = args.get("typeId").and_then(|v| v.as_str()) {
+                    crate::workcache::clear_type_cache(&self.sh_home, tid);
+                } else {
+                    crate::workcache::clear_all_caches(&self.sh_home);
+                }
+                Ok(crate::workcache::cache_stats(&self.sh_home))
+            }
+            "work_cache_stats" => Ok(crate::workcache::cache_stats(&self.sh_home)),
+            "work_rows_autodetect" => {
+                let doc = args.get("doc").cloned().unwrap_or(Value::Null);
+                let cands: Vec<Value> = crate::webconn::auto_detect_rows_paths(&doc)
+                    .into_iter()
+                    .map(|(path, count, depth)| json!({ "path": path, "count": count, "depth": depth }))
+                    .collect();
+                Ok(Value::Array(cands))
+            }
+            "triage_get" => {
+                let ledger = crate::triage::load_triage_ledger(&self.sh_home);
+                Ok(crate::triage::triage_to_json(&ledger))
+            }
+            "triage_set" => {
+                let type_id = args.get("typeId").and_then(|v| v.as_str()).ok_or("missing typeId")?;
+                let item_id = args.get("itemId").and_then(|v| v.as_str()).ok_or("missing itemId")?;
+                let state = args.get("state").and_then(|v| v.as_str());
+                let ledger = crate::triage::set_triage_state(&self.sh_home, type_id, item_id, state, None)?;
+                Ok(crate::triage::triage_to_json(&ledger))
+            }
+            "triage_prune" => {
+                let active: HashSet<String> = self
+                    .connectors
+                    .list_defs()
+                    .into_iter()
+                    .map(|d| d.id)
+                    .collect();
+                let ledger = crate::triage::prune_triage_ledger(&self.sh_home, &active, None)?;
+                Ok(crate::triage::triage_to_json(&ledger))
+            }
+            "work_item_resolve" => {
+                // WRK-12 / CT-32: resolve `item:<typeId>/<itemId>`
+                let type_id = args.get("typeId").and_then(|v| v.as_str()).ok_or("missing typeId")?;
+                let item_id = args.get("itemId").and_then(|v| v.as_str()).ok_or("missing itemId")?;
+                let defs = self.connectors.list_defs();
+                let Some(def) = defs.into_iter().find(|d| d.id == type_id) else {
+                    return Ok(json!({
+                        "ok": false,
+                        "code": "unknown_type",
+                        "message": format!("No configured work type named '{type_id}'.")
+                    }));
+                };
+                let is_conv = def.kind == "messages";
+                if let Some(env) = crate::workcache::read_entry(&self.sh_home, &def.id, item_id, is_conv, true, None) {
+                    return Ok(json!({
+                        "ok": true,
+                        "kind": def.kind,
+                        "typeId": def.id,
+                        "label": def.label,
+                        "cached": true,
+                        "cachedAt": env.fetched_at,
+                        "item": env.payload
+                    }));
+                }
+                let verb = if def.kind == "messages" { "messages" } else { "get" };
+                let params = if def.kind == "messages" {
+                    json!({ "convId": item_id })
+                } else {
+                    json!({ "id": item_id })
+                };
+                let res = if def.source == "web" {
+                    crate::webconn::call_web_verb(&self.sh_home, &def, verb, &params)
+                } else {
+                    self.connectors.invoke_cli(&def, verb, &params, false)
+                };
+                if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    Ok(json!({
+                        "ok": true,
+                        "kind": def.kind,
+                        "typeId": def.id,
+                        "label": def.label,
+                        "cached": false,
+                        "item": res.get("item").or_else(|| res.get("rows")).cloned().unwrap_or(res)
+                    }))
+                } else {
+                    let code = res
+                        .get("error")
+                        .and_then(|e| e.get("code"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("not_found");
+                    let msg = if code == "not_found" {
+                        format!("This item is no longer available from {}.", def.label)
+                    } else {
+                        res.get("error")
+                            .and_then(|e| e.get("message"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Could not open item.")
+                            .to_string()
+                    };
+                    Ok(json!({ "ok": false, "code": code, "message": msg }))
+                }
+            }
+            "work_notify_observe" => {
+                let type_id = args.get("typeId").and_then(|v| v.as_str()).ok_or("missing typeId")?;
+                let type_label = args.get("label").and_then(|v| v.as_str()).unwrap_or(type_id);
+                let notify_mode = args.get("notify").and_then(|v| v.as_str()).unwrap_or("unread");
+                let master_on = args.get("masterEnabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                let app_in_front = args.get("appInFront").and_then(|v| v.as_bool()).unwrap_or(true);
+                let items: Vec<crate::triage::NotifyCandidate> = args
+                    .get("items")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                let dec = self
+                    .notify_tracker
+                    .lock()
+                    .map_err(|_| "notify tracker poisoned".to_string())?
+                    .observe(
+                        type_id,
+                        type_label,
+                        notify_mode,
+                        master_on,
+                        app_in_front,
+                        &items,
+                        now_epoch_ms(),
+                    );
+                if dec.emit_toast {
+                    let _ = crate::notify::show_toast(
+                        &self.sh_home,
+                        &format!("work:{type_id}"),
+                        &dec.toast_title,
+                        &dec.toast_body,
+                        Some(type_id),
+                        Some("work"),
+                    );
+                }
+                Ok(serde_json::to_value(&dec).unwrap_or_else(|_| json!({})))
+            }
+            "work_notify_opened" => {
+                let type_id = args.get("typeId").and_then(|v| v.as_str()).ok_or("missing typeId")?;
+                if let Ok(mut g) = self.notify_tracker.lock() {
+                    g.mark_opened(type_id);
+                }
+                Ok(json!({ "cleared": true }))
             }
             "work_secret_set" => {
                 let type_id = args.get("typeId").and_then(|v| v.as_str()).ok_or("missing typeId")?;

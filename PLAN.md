@@ -37,10 +37,10 @@
 | **M5** | Right Pane (Artifacts / Steps / Help), Embedded Browser, Viewers & Links | 24 | 0 | Unchanged + auto-surface `brain/<cid>` artifacts | Done |
 | **M6** | Terminals (ConPTY) & `agy`-Powered Terminal Chat | 16 | 0 | Minor (`agy` shell tab, `agy -p` Terminal Chat) | Done |
 | **M7** | Connector Runtime Foundation, Built-in Work Types, CLI Adapter, CLI List, Editor & Secrets (Engine-Agnostic) | 36 | 40 | Engine-agnostic (+ `CT-18` `AGY_*`/`GEMINI_*` scrub) | Done |
-| **M8** | Web Adapter, Web List, Email & Messaging Kinds (`cli` & `web`), Work Cache, New-Item Notifications, Triage & `item:` Links (Engine-Agnostic) | 28 | 71 | Engine-agnostic (all 71 web/email/msg/cache/notif tests) | Pending |
+| **M8** | Web Adapter, Web List, Email & Messaging Kinds (`cli` & `web`), Work Cache, New-Item Notifications, Triage & `item:` Links (Engine-Agnostic) | 28 | 71 | Engine-agnostic (all 71 web/email/msg/cache/notif tests) | Done |
 | **M9** | Automations, Send To, `agy` Instructions & Engine Rule, Skills Hub, Custom Agents, Profiles, Settings & Palette | 57 | 2 | Moderate (`systemPrompt.append`, `~/.gemini/skills/`) | Pending |
 | **M10** | `agy` Accounts, Doctor, Updates, Setup Wizard, Install/Uninstall, Backup/Restore, Packaging & Final Audit | 25 | 1 | Minor (`agy acp --login`, `agy` Doctor check) | Pending |
-| **Total** | **Complete Simple Harness (`agy.exe`)** | **419** | **114** | **533 / 533 mapped 1-to-1** | **349 / 533 done** |
+| **Total** | **Complete Simple Harness (`agy.exe`)** | **419** | **114** | **533 / 533 mapped 1-to-1** | **448 / 533 done** |
 
 ---
 
@@ -295,23 +295,23 @@ Legend: *(blank)* = verbatim to spec · `agy` = engine-adapted to `agy.exe` · `
 | [x] | `TCH-05` | M6 | agy | [x] | `TCH-06` | M6 | agy | [x] | `TCH-07` | M6 | agy |
 | [x] | `WRK-01` | M7 |  | [x] | `WRK-02` | M7 |  | [x] | `WRK-03` | M7 |  |
 | [x] | `WRK-04` | M7 |  | [x] | `WRK-05` | M7 |  | [x] | `WRK-07` | M7 |  |
-| [x] | `WRK-09` | M7 |  | [ ] | `WRK-11` | M8 |  | [ ] | `WRK-12` | M8 |  |
+| [x] | `WRK-09` | M7 |  | [x] | `WRK-11` | M8 |  | [x] | `WRK-12` | M8 |  |
 | [x] | `GIT-01` | M7 |  | [x] | `MYI-01` | M7 |  | [x] | `MYI-02` | M7 |  |
 | [x] | `MYI-04` | M7 |  | [x] | `MYI-05` | M7 |  | [x] | `MYI-06` | M7 |  |
-| [x] | `MYI-07` | M7 |  | [ ] | `HOOK-EM-01` | M8 |  | [ ] | `HOOK-EM-02` | M8 |  |
-| [ ] | `HOOK-EM-03` | M8 |  | [ ] | `HOOK-EM-04` | M8 |  | [ ] | `HOOK-EM-05` | M8 |  |
-| [ ] | `HOOK-EM-06` | M8 |  | [ ] | `HOOK-MS-01` | M8 |  | [ ] | `HOOK-MS-02` | M8 |  |
-| [ ] | `HOOK-MS-03` | M8 |  | [ ] | `HOOK-MS-04` | M8 |  | [ ] | `HOOK-MS-05` | M8 |  |
-| [ ] | `HOOK-MS-06` | M8 |  | [ ] | `HOOK-WEB-01` | M8 |  | [ ] | `HOOK-WEB-02` | M8 |  |
-| [ ] | `HOOK-WEB-03` | M8 |  | [ ] | `HOOK-WEB-04` | M8 |  | [ ] | `HOOK-WEB-05` | M8 |  |
+| [x] | `MYI-07` | M7 |  | [x] | `HOOK-EM-01` | M8 |  | [x] | `HOOK-EM-02` | M8 |  |
+| [x] | `HOOK-EM-03` | M8 |  | [x] | `HOOK-EM-04` | M8 |  | [x] | `HOOK-EM-05` | M8 |  |
+| [x] | `HOOK-EM-06` | M8 |  | [x] | `HOOK-MS-01` | M8 |  | [x] | `HOOK-MS-02` | M8 |  |
+| [x] | `HOOK-MS-03` | M8 |  | [x] | `HOOK-MS-04` | M8 |  | [x] | `HOOK-MS-05` | M8 |  |
+| [x] | `HOOK-MS-06` | M8 |  | [x] | `HOOK-WEB-01` | M8 |  | [x] | `HOOK-WEB-02` | M8 |  |
+| [x] | `HOOK-WEB-03` | M8 |  | [x] | `HOOK-WEB-04` | M8 |  | [x] | `HOOK-WEB-05` | M8 |  |
 | [x] | `HOOK-CLI-01` | M7 |  | [x] | `HOOK-CLI-02` | M7 |  | [x] | `HOOK-CLI-03` | M7 |  |
 | [x] | `HOOK-CLI-04` | M7 |  | [x] | `HOOK-CLI-05` | M7 |  | [x] | `HOOK-GEN-01` | M7 |  |
 | [x] | `HOOK-GEN-02` | M7 |  | [x] | `HOOK-GEN-03` | M7 |  | [x] | `HOOK-GEN-04` | M7 |  |
 | [x] | `HOOK-GEN-05` | M7 |  | [x] | `HOOK-GEN-06` | M7 |  | [x] | `HOOK-GEN-07` | M7 |  |
 | [x] | `HOOK-GEN-08` | M7 |  | [ ] | `HOOK-GEN-09` | M9 |  | [x] | `HOOK-GEN-10` | M7 |  |
-| [x] | `HOOK-GEN-11` | M7 |  | [x] | `HOOK-GEN-12` | M7 |  | [ ] | `HOOK-GEN-13` | M8 |  |
-| [ ] | `HOOK-GEN-14` | M8 |  | [ ] | `HOOK-GEN-15` | M8 |  | [ ] | `HOOK-GEN-16` | M8 |  |
-| [ ] | `HOOK-GEN-17` | M8 |  | [ ] | `HOOK-GEN-18` | M8 |  | [ ] | `AUT-01` | M9 |  |
+| [x] | `HOOK-GEN-11` | M7 |  | [x] | `HOOK-GEN-12` | M7 |  | [x] | `HOOK-GEN-13` | M8 |  |
+| [x] | `HOOK-GEN-14` | M8 |  | [x] | `HOOK-GEN-15` | M8 |  | [x] | `HOOK-GEN-16` | M8 |  |
+| [x] | `HOOK-GEN-17` | M8 |  | [x] | `HOOK-GEN-18` | M8 |  | [ ] | `AUT-01` | M9 |  |
 | [ ] | `AUT-02` | M9 |  | [ ] | `AUT-03` | M9 |  | [ ] | `AUT-04` | M9 |  |
 | [ ] | `AUT-05` | M9 |  | [ ] | `AUT-06` | M9 |  | [ ] | `AUT-07` | M9 |  |
 | [ ] | `AUT-08` | M9 |  | [ ] | `AUT-09` | M9 |  | [ ] | `AUT-10` | M9 |  |
@@ -346,9 +346,9 @@ Legend: *(blank)* = verbatim to spec · `agy` = engine-adapted to `agy.exe` · `
 | [x] | `LIM-09` | M3 | agy | [x] | `LIM-10` | M3 |  | [ ] | `LIM-11` | M9 |  |
 | [x] | `LIM-12` | M4 |  | [x] | `LIM-13` | M2 |  | [x] | `LIM-14` | M6 | agy |
 | [x] | `LIM-15` | M5 |  | [ ] | `LIM-16` | M9 |  | [x] | `LIM-17` | M1 |  |
-| [ ] | `LIM-18` | M10 |  | [ ] | `LIM-19` | M8 |  | [x] | `LIM-20` | M7 |  |
-| [ ] | `LIM-21` | M8 |  | [x] | `LIM-22` | M7 |  | [x] | `LIM-23` | M7 |  |
-| [x] | `LIM-24` | M7 |  | [ ] | `LIM-25` | M8 |  |  |  |  |  |
+| [ ] | `LIM-18` | M10 |  | [x] | `LIM-19` | M8 |  | [x] | `LIM-20` | M7 |  |
+| [x] | `LIM-21` | M8 |  | [x] | `LIM-22` | M7 |  | [x] | `LIM-23` | M7 |  |
+| [x] | `LIM-24` | M7 |  | [x] | `LIM-25` | M8 |  |  |  |  |  |
 
 ### 2. `04-CONNECTOR-HOOKS.md` §9.4 Conformance Tests Coverage (114 / 114 Tests)
 
@@ -364,31 +364,31 @@ Legend: *(blank)* = verbatim to spec · `agy` = engine-adapted to `agy.exe` · `
 | [x] | `CT-22` | M7 |  | [x] | `CT-23` | M7 |  | [x] | `CT-24` | M7 |  |
 | [x] | `CT-25` | M7 |  | [x] | `CT-26` | M7 |  | [ ] | `CT-27` | M9 |  |
 | [x] | `CT-28` | M7 |  | [x] | `CT-29` | M7 |  | [x] | `CT-30` | M7 |  |
-| [x] | `CT-31` | M7 |  | [ ] | `CT-32` | M8 |  | [x] | `CT-33` | M7 |  |
-| [ ] | `CT-34` | M9 |  | [x] | `CT-35` | M7 |  | [ ] | `EM-01` | M8 |  |
-| [ ] | `EM-02` | M8 |  | [ ] | `EM-03` | M8 |  | [ ] | `EM-04` | M8 |  |
-| [ ] | `EM-05` | M8 |  | [ ] | `EM-06` | M8 |  | [ ] | `EM-07` | M8 |  |
-| [ ] | `EM-08` | M8 |  | [ ] | `EM-09` | M8 |  | [ ] | `EM-10` | M8 |  |
-| [ ] | `EM-11` | M8 |  | [ ] | `EM-12` | M8 |  | [ ] | `EM-13` | M8 |  |
-| [ ] | `EM-14` | M8 |  | [ ] | `EM-15` | M8 |  | [ ] | `EM-16` | M8 |  |
-| [ ] | `EM-17` | M8 |  | [ ] | `EM-18` | M8 |  | [ ] | `EM-19` | M8 |  |
-| [ ] | `EM-20` | M8 |  | [ ] | `MS-01` | M8 |  | [ ] | `MS-02` | M8 |  |
-| [ ] | `MS-03` | M8 |  | [ ] | `MS-04` | M8 |  | [ ] | `MS-05` | M8 |  |
-| [ ] | `MS-06` | M8 |  | [ ] | `MS-07` | M8 |  | [ ] | `MS-08` | M8 |  |
-| [ ] | `MS-09` | M8 |  | [ ] | `MS-10` | M8 |  | [ ] | `MS-11` | M8 |  |
-| [ ] | `MS-12` | M8 |  | [ ] | `MS-13` | M8 |  | [ ] | `MS-14` | M8 |  |
-| [ ] | `NT-01` | M8 |  | [ ] | `NT-02` | M8 |  | [ ] | `NT-03` | M8 |  |
-| [ ] | `NT-04` | M8 |  | [ ] | `NT-05` | M8 |  | [ ] | `NT-06` | M8 |  |
-| [ ] | `NT-07` | M8 |  | [ ] | `NT-08` | M8 |  | [ ] | `NT-09` | M8 |  |
-| [ ] | `WC-01` | M8 |  | [ ] | `WC-02` | M8 |  | [ ] | `WC-03` | M8 |  |
-| [ ] | `WC-04` | M8 |  | [ ] | `WC-05` | M8 |  | [ ] | `WC-06` | M8 |  |
-| [ ] | `WC-07` | M8 |  | [ ] | `WC-08` | M10 |  | [ ] | `WC-09` | M8 |  |
-| [ ] | `WC-10` | M8 |  | [ ] | `WB-01` | M8 |  | [ ] | `WB-02` | M8 |  |
-| [ ] | `WB-03` | M8 |  | [ ] | `WB-04` | M8 |  | [ ] | `WB-05` | M8 |  |
-| [ ] | `WB-06` | M8 |  | [ ] | `WB-07` | M8 |  | [ ] | `WB-08` | M8 |  |
-| [ ] | `WB-09` | M8 |  | [ ] | `WB-10` | M8 |  | [ ] | `WB-11` | M8 |  |
-| [ ] | `WB-12` | M8 |  | [ ] | `WB-13` | M8 |  | [ ] | `WB-14` | M8 |  |
-| [ ] | `WB-15` | M8 |  | [ ] | `WB-16` | M8 |  | [ ] | `WB-17` | M8 |  |
-| [ ] | `WB-18` | M8 |  | [x] | `CL-01` | M7 |  | [x] | `CL-02` | M7 |  |
+| [x] | `CT-31` | M7 |  | [x] | `CT-32` | M8 |  | [x] | `CT-33` | M7 |  |
+| [ ] | `CT-34` | M9 |  | [x] | `CT-35` | M7 |  | [x] | `EM-01` | M8 |  |
+| [x] | `EM-02` | M8 |  | [x] | `EM-03` | M8 |  | [x] | `EM-04` | M8 |  |
+| [x] | `EM-05` | M8 |  | [x] | `EM-06` | M8 |  | [x] | `EM-07` | M8 |  |
+| [x] | `EM-08` | M8 |  | [x] | `EM-09` | M8 |  | [x] | `EM-10` | M8 |  |
+| [x] | `EM-11` | M8 |  | [x] | `EM-12` | M8 |  | [x] | `EM-13` | M8 |  |
+| [x] | `EM-14` | M8 |  | [x] | `EM-15` | M8 |  | [x] | `EM-16` | M8 |  |
+| [x] | `EM-17` | M8 |  | [x] | `EM-18` | M8 |  | [x] | `EM-19` | M8 |  |
+| [x] | `EM-20` | M8 |  | [x] | `MS-01` | M8 |  | [x] | `MS-02` | M8 |  |
+| [x] | `MS-03` | M8 |  | [x] | `MS-04` | M8 |  | [x] | `MS-05` | M8 |  |
+| [x] | `MS-06` | M8 |  | [x] | `MS-07` | M8 |  | [x] | `MS-08` | M8 |  |
+| [x] | `MS-09` | M8 |  | [x] | `MS-10` | M8 |  | [x] | `MS-11` | M8 |  |
+| [x] | `MS-12` | M8 |  | [x] | `MS-13` | M8 |  | [x] | `MS-14` | M8 |  |
+| [x] | `NT-01` | M8 |  | [x] | `NT-02` | M8 |  | [x] | `NT-03` | M8 |  |
+| [x] | `NT-04` | M8 |  | [x] | `NT-05` | M8 |  | [x] | `NT-06` | M8 |  |
+| [x] | `NT-07` | M8 |  | [x] | `NT-08` | M8 |  | [x] | `NT-09` | M8 |  |
+| [x] | `WC-01` | M8 |  | [x] | `WC-02` | M8 |  | [x] | `WC-03` | M8 |  |
+| [x] | `WC-04` | M8 |  | [x] | `WC-05` | M8 |  | [x] | `WC-06` | M8 |  |
+| [x] | `WC-07` | M8 |  | [ ] | `WC-08` | M10 |  | [x] | `WC-09` | M8 |  |
+| [x] | `WC-10` | M8 |  | [x] | `WB-01` | M8 |  | [x] | `WB-02` | M8 |  |
+| [x] | `WB-03` | M8 |  | [x] | `WB-04` | M8 |  | [x] | `WB-05` | M8 |  |
+| [x] | `WB-06` | M8 |  | [x] | `WB-07` | M8 |  | [x] | `WB-08` | M8 |  |
+| [x] | `WB-09` | M8 |  | [x] | `WB-10` | M8 |  | [x] | `WB-11` | M8 |  |
+| [x] | `WB-12` | M8 |  | [x] | `WB-13` | M8 |  | [x] | `WB-14` | M8 |  |
+| [x] | `WB-15` | M8 |  | [x] | `WB-16` | M8 |  | [x] | `WB-17` | M8 |  |
+| [x] | `WB-18` | M8 |  | [x] | `CL-01` | M7 |  | [x] | `CL-02` | M7 |  |
 | [x] | `CL-03` | M7 |  | [x] | `CL-04` | M7 |  | [x] | `CL-05` | M7 |  |
 | [x] | `CL-06` | M7 |  | [x] | `CL-07` | M7 |  | [x] | `CL-08` | M7 |  |

@@ -15,6 +15,10 @@
   let editRefresh = $state(15);
   let editBudget = $state(90);
   let editSecretName = $state('');
+  let editWebUrl = $state('');
+  let editWebFormat = $state<'json' | 'csv' | 'html-table' | 'html-links'>('json');
+  let editWebRowsPath = $state('$.items');
+  let editWebVerbsJson = $state('');
   let editApprove = $state(true);
   let formError = $state('');
   let testOutput = $state('');
@@ -36,6 +40,10 @@
     editRefresh = 15;
     editBudget = 90;
     editSecretName = '';
+    editWebUrl = '';
+    editWebFormat = 'json';
+    editWebRowsPath = '$.items';
+    editWebVerbsJson = '';
     editApprove = true;
     formError = '';
     testOutput = '';
@@ -58,6 +66,11 @@
     editBudget = Number(def.budgetSeconds ?? 90);
     const secs = Array.isArray(def.secrets) ? (def.secrets as { name: string }[]) : [];
     editSecretName = secs[0]?.name ?? '';
+    const web = (def.web ?? {}) as Record<string, unknown>;
+    editWebUrl = String(web.url ?? web.baseUrl ?? '');
+    editWebFormat = (web.format as 'json' | 'csv' | 'html-table' | 'html-links') ?? 'json';
+    editWebRowsPath = String(web.rowsPath ?? '$.items');
+    editWebVerbsJson = def.verbs ? JSON.stringify(def.verbs, null, 2) : '';
     editApprove = true;
     formError = '';
     testOutput = '';
@@ -81,6 +94,14 @@
     const secrets = editSecretName.trim()
       ? [{ name: editSecretName.trim().toUpperCase(), label: editSecretName.trim(), required: true }]
       : [];
+    let parsedVerbs: Record<string, unknown> = {};
+    if (editSource === 'web' && editKind !== 'list' && editWebVerbsJson.trim()) {
+      try {
+        parsedVerbs = JSON.parse(editWebVerbsJson);
+      } catch {
+        parsedVerbs = {};
+      }
+    }
     return {
       schemaVersion: 1,
       id: editId.trim(),
@@ -92,6 +113,9 @@
       refreshMinutes: Number(editRefresh) || 0,
       budgetSeconds: Number(editBudget) || 90,
       cacheSeconds: 60,
+      cacheDays: editKind === 'list' ? 0 : 30,
+      cacheMaxMB: 200,
+      notify: editKind === 'list' ? 'off' : 'unread',
       cli:
         editSource === 'cli'
           ? {
@@ -102,6 +126,27 @@
               verbStyle: editVerbStyle,
             }
           : null,
+      web:
+        editSource === 'web'
+          ? editKind === 'list'
+            ? {
+                url: editWebUrl.trim(),
+                format: editWebFormat,
+                rowsPath: editWebRowsPath.trim() || '$',
+                auth: editSecretName.trim() ? 'header' : 'none',
+                headers: editSecretName.trim()
+                  ? { Authorization: `Bearer {secret:${editSecretName.trim().toUpperCase()}}` }
+                  : {},
+              }
+            : {
+                baseUrl: editWebUrl.trim(),
+                auth: editSecretName.trim() ? 'header' : 'none',
+                headers: editSecretName.trim()
+                  ? { Authorization: `Bearer {secret:${editSecretName.trim().toUpperCase()}}` }
+                  : {},
+              }
+          : null,
+      verbs: parsedVerbs,
       secrets,
     };
   }
@@ -248,6 +293,38 @@
           <span>Declared secret env name (optional, UPPER_SNAKE_CASE, passed as SH_SECRET_NAME)</span>
           <input type="text" bind:value={editSecretName} placeholder="API_KEY" />
         </label>
+      {:else}
+        <div class="ce-grid">
+          <label>
+            <span>{editKind === 'list' ? 'Web URL (https or localhost)' : 'Base URL (https or localhost)'}</span>
+            <input type="text" bind:value={editWebUrl} placeholder="https://api.example.com/items" />
+          </label>
+          {#if editKind === 'list'}
+            <label>
+              <span>Response format</span>
+              <select bind:value={editWebFormat}>
+                <option value="json">JSON</option>
+                <option value="csv">CSV</option>
+                <option value="html-table">HTML table</option>
+                <option value="html-links">HTML links</option>
+              </select>
+            </label>
+            <label>
+              <span>Rows path (JSONPath subset)</span>
+              <input type="text" bind:value={editWebRowsPath} placeholder="$.items" />
+            </label>
+          {/if}
+          <label>
+            <span>Bearer secret name (optional)</span>
+            <input type="text" bind:value={editSecretName} placeholder="API_KEY" />
+          </label>
+        </div>
+        {#if editKind !== 'list'}
+          <label class="ce-full">
+            <span>Per-verb request JSON (list/get or conversations/messages)</span>
+            <textarea rows="4" bind:value={editWebVerbsJson} placeholder="JSON map of verbs"></textarea>
+          </label>
+        {/if}
       {/if}
 
       <label class="ce-trust">
@@ -280,6 +357,15 @@
             </div>
             <div class="ce-acts">
               <button type="button" class="ce-btn" onclick={() => testType(tid)}>Test</button>
+              {#if wt.kind === 'email' || wt.kind === 'messages'}
+                <button
+                  type="button"
+                  class="ce-btn"
+                  onclick={() => store.clearTypeWorkCachePrompt(tid, String(wt.label))}
+                >
+                  Clear cache
+                </button>
+              {/if}
               <button type="button" class="ce-btn" onclick={() => startEdit(wt)}>Edit</button>
               <button type="button" class="ce-btn danger" onclick={() => removeType(tid, String(wt.label))}>
                 Remove

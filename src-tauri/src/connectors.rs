@@ -133,6 +133,16 @@ pub struct WorkTypeDef {
     #[serde(default)]
     pub verbs: HashMap<String, Value>,
     #[serde(default)]
+    pub fields: Option<Value>,
+    #[serde(default)]
+    pub item_url: Option<String>,
+    #[serde(default)]
+    pub email: Option<Value>,
+    #[serde(default)]
+    pub messages: Option<Value>,
+    #[serde(default)]
+    pub triage: Option<Value>,
+    #[serde(default)]
     pub mapping: Value,
     #[serde(default)]
     pub secrets: Vec<SecretDecl>,
@@ -259,6 +269,8 @@ pub fn validate_def(def: &WorkTypeDef) -> Result<(), String> {
                 validate_argv_templates(arr)?;
             }
         }
+    } else if def.source == "web" {
+        crate::webconn::validate_web_def(def)?;
     }
     Ok(())
 }
@@ -1072,6 +1084,11 @@ impl ConnectorRuntime {
             approve_def(&mut def);
         }
         let mut all = self.list_defs();
+        let prev_fp = all
+            .iter()
+            .find(|x| x.id == def.id)
+            .map(compute_trust_fingerprint);
+        let new_fp = compute_trust_fingerprint(&def);
         if let Some(pos) = all.iter().position(|x| x.id == def.id) {
             all[pos] = def.clone();
         } else {
@@ -1083,6 +1100,10 @@ impl ConnectorRuntime {
         }
         save_global_at(&self.sh_home, &g)?;
         self.clear_cache_for_type(&def.id);
+        // WC-07: execution-field change clears DPAPI disk work cache
+        if prev_fp.as_deref() != Some(new_fp.as_str()) {
+            crate::workcache::clear_type_cache(&self.sh_home, &def.id);
+        }
         Ok(def)
     }
 

@@ -9,7 +9,9 @@
   import { renderMarkdown } from '../lib/md.ts';
   import { foldEvents } from '../lib/model.ts';
   import { store } from '../lib/store.svelte.ts';
+  import EmailViewer from './EmailViewer.svelte';
   import Icon from './Icon.svelte';
+  import MessagesViewer from './MessagesViewer.svelte';
 
   interface Props {
     collapsedEdge?: boolean;
@@ -409,7 +411,26 @@
 
           <!-- Viewer body by kind -->
           <div class="art-view">
-            {#if activeArtifact.kind === 'url'}
+            {#if activeArtifact.kind === 'email' && activeArtifact.data}
+              <EmailViewer
+                typeId={String(activeArtifact.data.typeId ?? '')}
+                typeLabel={String(activeArtifact.data.typeLabel ?? activeArtifact.origin)}
+                itemId={String(activeArtifact.data.itemId ?? '')}
+                item={(activeArtifact.data.item ?? {}) as Record<string, unknown>}
+                cachedAt={(activeArtifact.data.cachedAt as number | null) ?? null}
+                offlineReason={String(activeArtifact.data.offlineReason ?? '')}
+              />
+            {:else if activeArtifact.kind === 'messages' && activeArtifact.data}
+              <MessagesViewer
+                typeId={String(activeArtifact.data.typeId ?? '')}
+                typeLabel={String(activeArtifact.data.typeLabel ?? activeArtifact.origin)}
+                convId={String(activeArtifact.data.convId ?? '')}
+                title={String(activeArtifact.data.title ?? activeArtifact.label)}
+                messages={(activeArtifact.data.messages ?? []) as { id: string; time: string; from: { id?: string; name: string }; text?: string }[]}
+                cachedAt={(activeArtifact.data.cachedAt as number | null) ?? null}
+                offlineReason={String(activeArtifact.data.offlineReason ?? '')}
+              />
+            {:else if activeArtifact.kind === 'url'}
               <div class="brw-bar">
                 <button type="button" class="ah-btn" title="Back" onclick={() => embedAction('nav', { dir: 'back' })}>
                   ←
