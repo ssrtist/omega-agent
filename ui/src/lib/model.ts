@@ -23,6 +23,43 @@ export interface ModelOption {
   price: string;
 }
 
+export interface QuotaBucketInfo {
+  family: string;
+  window: string;
+  remaining_pct: number;
+  resets_at?: string | null;
+}
+
+export interface AccountLastQuota {
+  summary?: string | null;
+  minPercentRemaining?: number;
+  low?: boolean;
+  entries?: QuotaBucketInfo[];
+  fetchedAt?: number;
+}
+
+export interface AccountProfile {
+  id: string;
+  label: string;
+  email: string;
+  authMethod: string;
+  fingerprint: string;
+  createdAt: number;
+  lastUsedAt: number;
+  lastQuota?: AccountLastQuota | null;
+  active: boolean;
+  hasCredential: boolean;
+}
+
+export interface AccountStatus {
+  signedIn: boolean;
+  activeId: string | null;
+  activeEmail: string | null;
+  activeLabel: string | null;
+  activeAuthMethod: string | null;
+  profiles: AccountProfile[];
+}
+
 export interface ContextChip {
   id: string;
   kind: 'file' | 'url' | 'item' | 'text' | 'skill' | 'agent';

@@ -113,9 +113,32 @@
       {:else if stepIdx === 5}
         <h3>Antigravity CLI sign-in</h3>
         <p>Engine: <strong>{store.engineName} {store.engineVersion ?? ''}</strong></p>
-        <button type="button" class="sw-btn" onclick={() => store.runCommand('account.signin')}>
-          Sign in via agy…
-        </button>
+        {#if store.accountLogin}
+          <p>
+            Active account: <strong>{store.accountLabel || store.accountLogin}</strong>
+            <span class="dim">({store.accountLogin})</span>
+          </p>
+        {/if}
+        {#if store.accountProfiles.length > 1}
+          <div class="sw-acts">
+            {#each store.accountProfiles as prof (prof.id)}
+              <button
+                type="button"
+                class="sw-btn"
+                class:primary={prof.active}
+                disabled={store.accountBusy || !prof.hasCredential}
+                onclick={() => store.switchAccount(prof.id)}
+              >
+                {prof.label}
+              </button>
+            {/each}
+          </div>
+        {/if}
+        <div class="sw-acts">
+          <button type="button" class="sw-btn" onclick={() => store.runCommand('account.signin')}>
+            {store.accountLogin ? 'Add another account…' : 'Sign in via agy…'}
+          </button>
+        </div>
       {:else}
         <h3>Ready to launch</h3>
         <div class="sw-acts">

@@ -50,11 +50,14 @@ import {
   exportConversationMarkdown,
   foldEvents,
   formatPromptWithChips,
+  type AccountProfile,
+  type AccountStatus,
   type ContextChip,
   type ConvEvent,
   type ModelOption,
   type QueueItem,
   type QueueSnapshot,
+  type QuotaBucketInfo,
   type SessionInfo,
   type ShellBlock,
 } from './model.ts';
@@ -378,7 +381,13 @@ class AppStore {
   sourcesDown = $state<string[]>([]);
   activeContextPct = $state<number | null>(null);
   accountLogin = $state<string | null>(null);
+  accountLabel = $state<string | null>(null);
+  accountAuthMethod = $state<string | null>(null);
+  activeAccountId = $state<string | null>(null);
+  accountProfiles = $state<AccountProfile[]>([]);
+  accountBusy = $state(false);
   quotaSummary = $state<string | null>(null);
+  quotaEntries = $state<QuotaBucketInfo[]>([]);
   workTypes = $state<WorkTypeSummary[]>([]);
 
   // M7 & M8: Work mode, connectors, triage & work notifications state
@@ -588,6 +597,7 @@ class AppStore {
 
       await this.refreshSessions();
       await this.refreshM3State();
+      await this.refreshAccounts();
       await this.refreshQuota(false);
       await this.refreshContextUsage();
       await this.refreshMyItems();
@@ -811,6 +821,32 @@ class AppStore {
       }
       case 'model-fallback': {
         this.showToast(`Model "${String(ev.model ?? '')}" is unavailable; using Auto.`, 'warn');
+        break;
+      }
+      case 'accounts-changed': {
+        const st = ev.status as AccountStatus | undefined;
+        if (st) {
+          this.applyAccountStatus(st);
+        } else {
+          void this.refreshAccounts();
+        }
+        const q = ev.quota as {
+          available?: boolean;
+          summary?: string | null;
+          low?: boolean;
+          entries?: QuotaBucketInfo[];
+        } | undefined;
+        if (q) {
+          this.applyQuotaPayload(q);
+        } else if (ev.signedOut) {
+          this.quotaSummary = null;
+          this.quotaLow = false;
+          this.quotaTooltip = '';
+          this.quotaEntries = [];
+        }
+        if (ev.fromLogin && ev.saved) {
+          this.showToast(`Signed in and saved profile for ${String(ev.saved)}.`, 'ok');
+        }
         break;
       }
       case 'permission': {
@@ -1394,23 +1430,139 @@ class AppStore {
     }
   }
 
-  async refreshQuota(force = false): Promise<void> {
-    const res = await call<{
-      available?: boolean;
-      summary?: string | null;
-      low?: boolean;
-      entries?: { family: string; window: string; remaining_pct: number; resets_at?: string | null }[];
-    }>('auth_quota', { refresh: force }).catch(() => null);
-    if (!res || !res.available) return;
+  applyAccountStatus(st: AccountStatus | null): void {
+    if (!st) return;
+    this.accountLogin = st.signedIn ? (st.activeEmail ?? null) : null;
+    this.accountLabel = st.signedIn ? (st.activeLabel ?? st.activeEmail ?? null) : null;
+    this.accountAuthMethod = st.signedIn ? (st.activeAuthMethod ?? null) : null;
+    this.activeAccountId = st.signedIn ? (st.activeId ?? null) : null;
+    this.accountProfiles = Array.isArray(st.profiles) ? st.profiles : [];
+  }
+
+  async refreshAccounts(): Promise<void> {
+    const st = await call<AccountStatus>('accounts_list').catch(() => null);
+    this.applyAccountStatus(st);
+  }
+
+  async switchAccount(id: string): Promise<void> {
+    if (this.accountBusy) return;
+    this.accountBusy = true;
+    this.closeAllMenus();
+    try {
+      const res = await call<{
+        status?: AccountStatus;
+        quota?: {
+          available?: boolean;
+          summary?: string | null;
+          low?: boolean;
+          entries?: QuotaBucketInfo[];
+        };
+      }>('account_switch', { id });
+      if (res?.status) this.applyAccountStatus(res.status);
+      if (res?.quota) this.applyQuotaPayload(res.quota);
+      const label = this.accountLabel || this.accountLogin || id;
+      this.showToast(`Switched active account to ${label}.`, 'ok');
+    } catch (e) {
+      this.showToast(`Could not switch account: ${String(e)}`, 'error');
+    } finally {
+      this.accountBusy = false;
+    }
+  }
+
+  async addAccount(label?: string): Promise<void> {
+    this.closeAllMenus();
+    try {
+      await call('account_add_login', { label: label?.trim() || undefined });
+      this.showToast('Complete Google sign-in in the Antigravity console window…', 'info');
+    } catch (e) {
+      this.showToast(`Could not launch sign-in: ${String(e)}`, 'error');
+    }
+  }
+
+  async saveCurrentAccount(label?: string): Promise<void> {
+    try {
+      const st = await call<AccountStatus>('account_save_current', {
+        label: label?.trim() || undefined,
+      });
+      this.applyAccountStatus(st);
+      this.showToast('Saved current account profile.', 'ok');
+    } catch (e) {
+      this.showToast(`Could not save account: ${String(e)}`, 'error');
+    }
+  }
+
+  async renameAccount(id: string, label: string): Promise<void> {
+    try {
+      const st = await call<AccountStatus>('account_rename', { id, label });
+      this.applyAccountStatus(st);
+      this.showToast('Updated account profile label.', 'ok');
+    } catch (e) {
+      this.showToast(`Could not rename profile: ${String(e)}`, 'error');
+    }
+  }
+
+  async removeAccount(id: string, signOutIfActive = true): Promise<void> {
+    try {
+      const st = await call<AccountStatus>('account_remove', { id, signOutIfActive });
+      this.applyAccountStatus(st);
+      this.showToast('Removed account profile.', 'ok');
+    } catch (e) {
+      this.showToast(`Could not remove profile: ${String(e)}`, 'error');
+    }
+  }
+
+  async signOutAccount(): Promise<void> {
+    this.closeAllMenus();
+    try {
+      const st = await call<AccountStatus>('account_signout');
+      this.applyAccountStatus(st);
+      this.quotaSummary = null;
+      this.quotaLow = false;
+      this.quotaTooltip = '';
+      this.quotaEntries = [];
+      this.showToast('Signed out of active Antigravity account.', 'info');
+    } catch (e) {
+      this.showToast(`Could not sign out: ${String(e)}`, 'error');
+    }
+  }
+
+  applyQuotaPayload(res: {
+    available?: boolean;
+    summary?: string | null;
+    low?: boolean;
+    entries?: QuotaBucketInfo[];
+  }): void {
+    if (!res.available) {
+      this.quotaSummary = null;
+      this.quotaLow = false;
+      this.quotaTooltip = '';
+      this.quotaEntries = [];
+      return;
+    }
     this.quotaSummary = res.summary ?? null;
     this.quotaLow = Boolean(res.low);
-    if (Array.isArray(res.entries) && res.entries.length > 0) {
-      this.quotaTooltip = res.entries
+    this.quotaEntries = Array.isArray(res.entries) ? res.entries : [];
+    if (this.quotaEntries.length > 0) {
+      this.quotaTooltip = this.quotaEntries
         .map(
           (e) =>
             `${e.family} (${e.window}): ${e.remaining_pct}% left${e.resets_at ? ` · resets ${e.resets_at}` : ''}`,
         )
         .join('\n');
+    }
+  }
+
+  async refreshQuota(force = false): Promise<void> {
+    const res = await call<{
+      available?: boolean;
+      summary?: string | null;
+      low?: boolean;
+      entries?: QuotaBucketInfo[];
+    }>('auth_quota', { refresh: force }).catch(() => null);
+    if (!res) return;
+    this.applyQuotaPayload(res);
+    if (force) {
+      void this.refreshAccounts();
     }
   }
 
@@ -3145,12 +3297,13 @@ class AppStore {
         this.openViewTab('doctor', 'Doctor');
         break;
       case 'account.signin':
-        await call('agy_login').catch((e) =>
-          this.showToast(`Could not launch sign-in: ${String(e)}`, 'error'),
-        );
+        await this.addAccount();
+        break;
+      case 'account.manage':
+        this.openSettingsPage('accounts');
         break;
       case 'account.signout':
-        this.showToast('Run "agy logout" in a terminal tab to sign out of Antigravity CLI.', 'info');
+        await this.signOutAccount();
         break;
       case 'library.skills':
         this.openViewTab('skills', 'Skills hub');

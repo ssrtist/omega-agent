@@ -241,6 +241,89 @@ impl Core {
         })
     }
 
+    fn has_running_turns(&self) -> bool {
+        let inner_running = self
+            .inner
+            .lock()
+            .map(|g| !g.running.is_empty())
+            .unwrap_or(false);
+        let acp_running = self
+            .acp_pool
+            .status()
+            .get("acpTurns")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            > 0;
+        inner_running || acp_running
+    }
+
+    fn refresh_quota_and_record(&self, refresh: bool) -> Value {
+        let payload = crate::quota::fetch_agy_quota(&self.engine_info.path, refresh);
+        crate::accounts::update_active_profile_quota(
+            &self.sh_home,
+            crate::accounts::AGY_CRED_TARGET,
+            &payload,
+        );
+        payload
+    }
+
+    fn start_account_login(&self, label: Option<String>) -> Result<Value, String> {
+        let _ = crate::accounts::reconcile_accounts(&self.sh_home);
+        let prev_fp = crate::accounts::inspect_active_cred(crate::accounts::AGY_CRED_TARGET)
+            .map(|c| c.fingerprint);
+        let launched = crate::doctor::launch_agy_login(&self.engine_info.path)?;
+
+        static LOGIN_WATCH_GEN: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let my_gen = LOGIN_WATCH_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let sh_home = self.sh_home.clone();
+        let agy_path = self.engine_info.path.clone();
+        let acp_pool = self.acp_pool.clone();
+        let emit = std::sync::Arc::clone(&self.emit);
+
+        std::thread::spawn(move || {
+            for _ in 0..120 {
+                std::thread::sleep(Duration::from_millis(1500));
+                if LOGIN_WATCH_GEN.load(std::sync::atomic::Ordering::SeqCst) != my_gen {
+                    return;
+                }
+                let cur = crate::accounts::inspect_active_cred(crate::accounts::AGY_CRED_TARGET);
+                let changed = match (&prev_fp, &cur) {
+                    (None, Some(_)) => true,
+                    (Some(p), Some(c)) => p != &c.fingerprint,
+                    _ => false,
+                };
+                if changed {
+                    let status = crate::accounts::save_current_account_with(
+                        &sh_home,
+                        crate::accounts::AGY_CRED_TARGET,
+                        label.as_deref(),
+                    )
+                    .unwrap_or_else(|_| crate::accounts::reconcile_accounts(&sh_home));
+                    acp_pool.end_all_idle();
+                    crate::quota::invalidate_quota_cache(Some(&agy_path));
+                    let quota = crate::quota::fetch_agy_quota(&agy_path, true);
+                    crate::accounts::update_active_profile_quota(
+                        &sh_home,
+                        crate::accounts::AGY_CRED_TARGET,
+                        &quota,
+                    );
+                    let refreshed_status = crate::accounts::reconcile_accounts(&sh_home);
+                    (emit)(json!({
+                        "kind": "accounts-changed",
+                        "status": refreshed_status,
+                        "quota": quota,
+                        "fromLogin": true,
+                        "saved": status.get("activeEmail")
+                    }));
+                    return;
+                }
+            }
+        });
+
+        Ok(launched)
+    }
+
     fn max_concurrent(&self) -> usize {
         self.config
             .get("maxConcurrent")
@@ -1712,7 +1795,96 @@ impl Core {
             }
             "auth_quota" => {
                 let refresh = args.get("refresh").and_then(|v| v.as_bool()).unwrap_or(false);
-                Ok(crate::quota::fetch_agy_quota(&self.engine_info.path, refresh))
+                Ok(self.refresh_quota_and_record(refresh))
+            }
+            "accounts_list" => Ok(crate::accounts::reconcile_accounts(&self.sh_home)),
+            "account_save_current" => {
+                let label = args.get("label").and_then(|v| v.as_str());
+                let status = crate::accounts::save_current_account_with(
+                    &self.sh_home,
+                    crate::accounts::AGY_CRED_TARGET,
+                    label,
+                )?;
+                self.emit_event(json!({ "kind": "accounts-changed", "status": status.clone() }));
+                Ok(status)
+            }
+            "account_switch" => {
+                let id = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
+                let _ = crate::accounts::switch_account_with(
+                    &self.sh_home,
+                    crate::accounts::AGY_CRED_TARGET,
+                    id,
+                    self.has_running_turns(),
+                )?;
+                self.acp_pool.end_all_idle();
+                crate::quota::invalidate_quota_cache(Some(&self.engine_info.path));
+                let quota = self.refresh_quota_and_record(true);
+                let status = crate::accounts::reconcile_accounts(&self.sh_home);
+                self.emit_event(json!({
+                    "kind": "accounts-changed",
+                    "status": status.clone(),
+                    "quota": quota.clone()
+                }));
+                Ok(json!({ "status": status, "quota": quota }))
+            }
+            "account_rename" => {
+                let id = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
+                let label = args.get("label").and_then(|v| v.as_str()).ok_or("missing label")?;
+                let status = crate::accounts::rename_account_with(
+                    &self.sh_home,
+                    crate::accounts::AGY_CRED_TARGET,
+                    id,
+                    label,
+                )?;
+                self.emit_event(json!({ "kind": "accounts-changed", "status": status.clone() }));
+                Ok(status)
+            }
+            "account_remove" => {
+                let id = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
+                let sign_out = args
+                    .get("signOutIfActive")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let (status, signed_out) = crate::accounts::remove_account_with(
+                    &self.sh_home,
+                    crate::accounts::AGY_CRED_TARGET,
+                    id,
+                    self.has_running_turns(),
+                    sign_out,
+                )?;
+                if signed_out {
+                    self.acp_pool.end_all_idle();
+                    crate::quota::invalidate_quota_cache(Some(&self.engine_info.path));
+                }
+                self.emit_event(json!({
+                    "kind": "accounts-changed",
+                    "status": status.clone(),
+                    "signedOut": signed_out
+                }));
+                Ok(status)
+            }
+            "account_signout" => {
+                let status = crate::accounts::sign_out_with(
+                    &self.sh_home,
+                    crate::accounts::AGY_CRED_TARGET,
+                    self.has_running_turns(),
+                )?;
+                self.acp_pool.end_all_idle();
+                crate::quota::invalidate_quota_cache(Some(&self.engine_info.path));
+                self.emit_event(json!({
+                    "kind": "accounts-changed",
+                    "status": status.clone(),
+                    "signedOut": true
+                }));
+                Ok(status)
+            }
+            "account_add_login" | "agy_login" => {
+                let label = args
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                self.start_account_login(label)
             }
             "notify_show" => {
                 let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("app");
@@ -2228,7 +2400,6 @@ impl Core {
                     probe_acp,
                 ))
             }
-            "agy_login" => crate::doctor::launch_agy_login(&self.engine_info.path),
             "update_check" => {
                 let url = self
                     .config

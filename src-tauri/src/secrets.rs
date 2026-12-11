@@ -132,6 +132,13 @@ pub fn valid_secret_name(name: &str) -> bool {
 
 // In-memory test vault override when `SH_TEST_MEMORY_SECRETS=1` (never used in production)
 static MEM_SECRETS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+static MEM_RAW_CREDS: OnceLock<Mutex<HashMap<String, RawCred>>> = OnceLock::new();
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawCred {
+    pub user_name: String,
+    pub bytes: Vec<u8>,
+}
 
 fn use_memory_store() -> bool {
     std::env::var("SH_TEST_MEMORY_SECRETS")
@@ -257,6 +264,121 @@ pub fn delete_secret(type_id: &str, name: &str) {
     }
 }
 
+#[cfg(windows)]
+unsafe fn pwstr_to_string(ptr: *const u16) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    while *ptr.add(len) != 0 {
+        len += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+}
+
+/// Read exact raw credential bytes and UserName from Windows Credential Manager (used for `gemini:antigravity` UTF-8 JSON blobs).
+pub fn read_raw_cred(target: &str) -> Option<RawCred> {
+    if use_memory_store() {
+        let map = MEM_RAW_CREDS.get_or_init(|| Mutex::new(HashMap::new()));
+        return map.lock().ok().and_then(|g| g.get(target).cloned());
+    }
+
+    #[cfg(windows)]
+    unsafe {
+        let target_w = to_wide(target);
+        let mut pcred: *mut CREDENTIALW = std::ptr::null_mut();
+        if CredReadW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0, &mut pcred) == 0 || pcred.is_null() {
+            return None;
+        }
+        let cred = &*pcred;
+        let len = cred.CredentialBlobSize as usize;
+        let bytes = if len > 0 && !cred.CredentialBlob.is_null() {
+            std::slice::from_raw_parts(cred.CredentialBlob, len).to_vec()
+        } else {
+            Vec::new()
+        };
+        let user_name = pwstr_to_string(cred.UserName);
+        CredFree(pcred as *const std::ffi::c_void);
+        if bytes.is_empty() {
+            None
+        } else {
+            Some(RawCred { user_name, bytes })
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+        None
+    }
+}
+
+/// Write exact raw credential bytes and UserName to Windows Credential Manager.
+pub fn write_raw_cred(target: &str, user_name: &str, bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err("Credential blob cannot be empty.".to_string());
+    }
+    if bytes.len() > MAX_SECRET_BYTES {
+        return Err("Credential blob exceeds Windows Credential Manager 2,560-byte limit.".to_string());
+    }
+    if use_memory_store() {
+        let map = MEM_RAW_CREDS.get_or_init(|| Mutex::new(HashMap::new()));
+        map.lock().unwrap().insert(
+            target.to_string(),
+            RawCred {
+                user_name: user_name.to_string(),
+                bytes: bytes.to_vec(),
+            },
+        );
+        return Ok(());
+    }
+
+    #[cfg(windows)]
+    unsafe {
+        let mut target_w = to_wide(target);
+        let effective_user = if user_name.trim().is_empty() {
+            CRED_USER
+        } else {
+            user_name
+        };
+        let mut user_w = to_wide(effective_user);
+        let mut blob = bytes.to_vec();
+        let cred = CREDENTIALW {
+            Flags: 0,
+            Type: CRED_TYPE_GENERIC,
+            TargetName: target_w.as_mut_ptr(),
+            Comment: std::ptr::null_mut(),
+            LastWritten: std::mem::zeroed(),
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: blob.as_mut_ptr(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            AttributeCount: 0,
+            Attributes: std::ptr::null_mut(),
+            TargetAlias: std::ptr::null_mut(),
+            UserName: user_w.as_mut_ptr(),
+        };
+        if CredWriteW(&cred, 0) == 0 {
+            return Err("Could not save credential in Windows Credential Manager.".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Delete a raw credential entry from Windows Credential Manager.
+pub fn delete_raw_cred(target: &str) {
+    if use_memory_store() {
+        if let Some(m) = MEM_RAW_CREDS.get() {
+            let _ = m.lock().map(|mut g| g.remove(target));
+        }
+        return;
+    }
+
+    #[cfg(windows)]
+    unsafe {
+        let target_w = to_wide(target);
+        let _ = CredDeleteW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0);
+    }
+}
+
 pub fn fingerprint_for(type_id: &str, name: &str) -> Option<String> {
     read_secret(type_id, name).map(|v| secret_fingerprint(&v))
 }
@@ -331,5 +453,15 @@ mod tests {
         assert!(!clean.contains(secret));
         assert!(!clean.contains(&b64));
         assert_eq!(clean, "raw=*** b64=***");
+
+        // Raw UTF-8 credential round-trip with UserName preservation
+        let raw_target = format!("SimpleHarness:raw-test-{}", std::process::id());
+        let raw_json = br#"{"auth_method":"oauth-personal","id_token_email":"test@example.com","token":"secret"}"#;
+        write_raw_cred(&raw_target, "antigravity", raw_json).unwrap();
+        let read_back = read_raw_cred(&raw_target).expect("raw cred present");
+        assert_eq!(read_back.user_name, "antigravity");
+        assert_eq!(read_back.bytes, raw_json);
+        delete_raw_cred(&raw_target);
+        assert!(read_raw_cred(&raw_target).is_none());
     }
 }

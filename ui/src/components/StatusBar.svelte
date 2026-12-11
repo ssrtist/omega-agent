@@ -97,7 +97,7 @@
     >
       {#if store.accountLogin}
         <Icon name="person_circle" size={13} />
-        <span>{store.accountLogin}</span>
+        <span>{store.accountLabel || store.accountLogin}</span>
       {:else}
         <span>⚠ Signed out</span>
       {/if}
@@ -143,16 +143,49 @@
     ></div>
     <div class="acc-menu" role="menu" aria-label="Account menu">
       <div class="acc-head">
-        {store.accountLogin ? `Signed in as ${store.accountLogin}` : 'Antigravity CLI: not signed in'}
+        {store.accountLogin
+          ? `Signed in as ${store.accountLogin}`
+          : 'Antigravity CLI: not signed in'}
       </div>
+      {#if store.accountProfiles.length > 0}
+        <div class="acc-sec">PROFILES</div>
+        {#each store.accountProfiles as prof (prof.id)}
+          <button
+            type="button"
+            class="acc-row acc-prof"
+            role="menuitem"
+            disabled={store.accountBusy || !prof.hasCredential}
+            onclick={() => (prof.active ? (store.accountMenuOpen = false) : store.switchAccount(prof.id))}
+          >
+            <span class="acc-mark" aria-hidden="true">{prof.active ? '✓' : ''}</span>
+            <span class="acc-prof-main">
+              <span class="acc-prof-lbl">{prof.label}</span>
+              {#if prof.email && prof.email !== prof.label}
+                <span class="acc-prof-email">{prof.email}</span>
+              {/if}
+            </span>
+            {#if prof.lastQuota?.minPercentRemaining !== undefined}
+              <span class="acc-prof-q" class:low={Boolean(prof.lastQuota.low)}>
+                {prof.lastQuota.minPercentRemaining}%
+              </span>
+            {/if}
+          </button>
+        {/each}
+        <div class="acc-sep" role="separator"></div>
+      {/if}
       <button type="button" class="acc-row" role="menuitem" onclick={() => store.runCommand('account.signin')}>
-        {store.accountLogin ? 'Sign in another account…' : 'Sign in…'}
+        {store.accountLogin ? 'Add account…' : 'Sign in…'}
       </button>
-      <button type="button" class="acc-row" role="menuitem" onclick={() => store.runCommand('account.signout')}>
-        Sign out…
+      {#if store.accountLogin}
+        <button type="button" class="acc-row" role="menuitem" onclick={() => store.runCommand('account.signout')}>
+          Sign out
+        </button>
+      {/if}
+      <button type="button" class="acc-row" role="menuitem" onclick={() => store.runCommand('account.manage')}>
+        Manage accounts…
       </button>
       <button type="button" class="acc-row" role="menuitem" onclick={() => store.runCommand('account.secrets')}>
-        Accounts…
+        Connector secrets…
       </button>
     </div>
   {/if}
@@ -271,10 +304,63 @@
     padding: 6px 12px;
     border: 0;
     background: transparent;
+    color: var(--fg);
     text-align: left;
     cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
   }
   .acc-row:hover {
     background: var(--hover);
+  }
+  .acc-row:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+  .acc-sec {
+    padding: 4px 12px 2px;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--dim);
+    letter-spacing: 0.04em;
+  }
+  .acc-sep {
+    height: 1px;
+    background: var(--line);
+    margin: 4px 0;
+  }
+  .acc-mark {
+    width: 12px;
+    flex-shrink: 0;
+    color: var(--acc);
+    font-weight: 700;
+  }
+  .acc-prof-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .acc-prof-lbl {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .acc-prof-email {
+    font-size: 11px;
+    color: var(--dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .acc-prof-q {
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--dim);
+  }
+  .acc-prof-q.low {
+    color: var(--credits-low);
+    font-weight: 700;
   }
 </style>

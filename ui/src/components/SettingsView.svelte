@@ -24,6 +24,11 @@
   let previewExpanded = $state('');
   let previewMissing = $state<string[]>([]);
 
+  // Account profiles UI state
+  let newAccountLabel = $state('');
+  let renamingProfileId = $state<string | null>(null);
+  let renameDraft = $state('');
+
   let activePage = $derived(store.settingsPage);
   let searchResults = $derived(search.trim() ? filterSettingsIndex(search) : []);
 
@@ -461,19 +466,206 @@
         </div>
       {:else if activePage === 'accounts'}
         <h2>Accounts</h2>
-        <p class="dim">Antigravity CLI engine status, quota and Windows Credential Manager secrets.</p>
-        <div class="s-grp">
-          <div>Engine: <strong>{store.engineName} {store.engineVersion}</strong></div>
-          <div>Quota: <strong>{store.quotaSummary ?? 'Not fetched yet'}</strong></div>
-          <div class="s-acts">
-            <button type="button" class="s-btn" onclick={() => store.refreshQuota(true)}>
-              Refresh quota
+        <p class="dim">
+          Switch between saved Antigravity CLI account profiles, inspect quota and manage connector secrets.
+        </p>
+
+        <fieldset class="s-grp">
+          <legend>Active Antigravity account</legend>
+          <div class="s-row">
+            <div>
+              {#if store.accountLogin}
+                <strong>{store.accountLabel || store.accountLogin}</strong>
+                <span class="dim">({store.accountLogin})</span>
+                {#if store.accountAuthMethod}
+                  <span class="s-badge">{store.accountAuthMethod}</span>
+                {/if}
+              {:else}
+                <strong class="acc-warn">Not signed in</strong>
+              {/if}
+            </div>
+            <div class="s-acts">
+              <button type="button" class="s-btn" onclick={() => store.refreshQuota(true)}>
+                Refresh quota
+              </button>
+              {#if store.accountLogin}
+                <button type="button" class="s-btn" onclick={() => store.signOutAccount()}>
+                  Sign out
+                </button>
+              {/if}
+            </div>
+          </div>
+          <div class="dim">
+            Engine: <strong>{store.engineName} {store.engineVersion}</strong> ·
+            Quota: <strong>{store.quotaSummary ?? 'Not fetched yet'}</strong>
+          </div>
+          {#if store.quotaEntries.length > 0}
+            <div class="acc-buckets">
+              {#each store.quotaEntries as b}
+                <div class="acc-bucket">
+                  <span>{b.family} ({b.window})</span>
+                  <strong>{b.remaining_pct}% left</strong>
+                  {#if b.resets_at}
+                    <span class="dim">resets {b.resets_at}</span>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </fieldset>
+
+        <fieldset class="s-grp">
+          <legend>Saved account profiles ({store.accountProfiles.length})</legend>
+          <div class="s-row">
+            <input
+              type="text"
+              class="s-wide"
+              bind:value={newAccountLabel}
+              placeholder="Optional profile label (for example: Personal, Work)"
+              aria-label="New account profile label"
+            />
+            <button
+              type="button"
+              class="s-btn primary"
+              onclick={() => {
+                const lbl = newAccountLabel.trim();
+                newAccountLabel = '';
+                void store.addAccount(lbl);
+              }}
+            >
+              + Add account…
             </button>
+            {#if store.accountLogin}
+              <button
+                type="button"
+                class="s-btn"
+                onclick={() => {
+                  const lbl = newAccountLabel.trim();
+                  newAccountLabel = '';
+                  void store.saveCurrentAccount(lbl);
+                }}
+              >
+                Save current login
+              </button>
+            {/if}
+          </div>
+
+          {#if store.accountProfiles.length === 0}
+            <p class="dim">No saved account profiles yet. Sign in to save your first account.</p>
+          {:else}
+            <div class="acc-list">
+              {#each store.accountProfiles as prof (prof.id)}
+                <div class="acc-card" class:active={prof.active}>
+                  <div class="acc-card-info">
+                    {#if renamingProfileId === prof.id}
+                      <div class="s-acts">
+                        <input
+                          type="text"
+                          bind:value={renameDraft}
+                          aria-label="Profile label"
+                          onkeydown={(e) => {
+                            if (e.key === 'Enter' && renameDraft.trim()) {
+                              void store.renameAccount(prof.id, renameDraft.trim());
+                              renamingProfileId = null;
+                            } else if (e.key === 'Escape') {
+                              renamingProfileId = null;
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          class="s-btn primary"
+                          onclick={() => {
+                            if (renameDraft.trim()) {
+                              void store.renameAccount(prof.id, renameDraft.trim());
+                            }
+                            renamingProfileId = null;
+                          }}
+                        >
+                          Save
+                        </button>
+                        <button type="button" class="s-btn" onclick={() => (renamingProfileId = null)}>
+                          Cancel
+                        </button>
+                      </div>
+                    {:else}
+                      <div>
+                        <strong>{prof.label}</strong>
+                        <span class="dim">({prof.email})</span>
+                        {#if prof.active}
+                          <span class="s-badge">Active</span>
+                        {/if}
+                        {#if !prof.hasCredential}
+                          <span class="s-badge">Missing credential</span>
+                        {/if}
+                      </div>
+                      <div class="dim">
+                        {prof.lastQuota?.summary ?? 'No cached quota yet'}
+                      </div>
+                    {/if}
+                  </div>
+                  <div class="s-acts">
+                    {#if !prof.active}
+                      <button
+                        type="button"
+                        class="s-btn primary"
+                        disabled={store.accountBusy || !prof.hasCredential}
+                        onclick={() => store.switchAccount(prof.id)}
+                      >
+                        Switch
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      class="s-btn"
+                      onclick={() => {
+                        renamingProfileId = prof.id;
+                        renameDraft = prof.label;
+                      }}
+                    >
+                      Rename
+                    </button>
+                    <button
+                      type="button"
+                      class="s-btn danger"
+                      onclick={() => {
+                        store.modal = {
+                          id: 'remove-account',
+                          title: `Remove profile "${prof.label}"?`,
+                          body: prof.active
+                            ? 'This removes the saved credential snapshot and signs out of the active account.'
+                            : 'This removes the saved credential snapshot from Windows Credential Manager.',
+                          buttons: [
+                            { id: 'remove', label: 'Remove', danger: true },
+                            { id: 'cancel', label: 'Cancel', defaultFocus: true },
+                          ],
+                          onResult: (btn) => {
+                            store.modal = null;
+                            if (btn === 'remove') {
+                              void store.removeAccount(prof.id, true);
+                            }
+                          },
+                        };
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </fieldset>
+
+        <fieldset class="s-grp">
+          <legend>Connector secrets</legend>
+          <div class="s-row">
+            <span class="dim">API keys and tokens for custom work types live in Windows Credential Manager.</span>
             <button type="button" class="s-btn" onclick={() => (store.settingsPage = 'connectors')}>
               Manage connector secrets…
             </button>
           </div>
-        </div>
+        </fieldset>
       {:else if activePage === 'advanced'}
         <h2>Advanced</h2>
         <p class="dim">Configuration files, history chunking, encrypted work caches and diagnostics.</p>
@@ -714,5 +906,42 @@
     background: var(--bg2);
     border: 1px solid var(--line);
     font-size: 12px;
+  }
+  .acc-warn {
+    color: var(--danger-text);
+  }
+  .acc-buckets,
+  .acc-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .acc-bucket {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 12px;
+    padding: 4px 8px;
+    background: var(--bg2);
+    border: 1px solid var(--line);
+  }
+  .acc-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+  }
+  .acc-card.active {
+    border-color: var(--acc);
+    background: var(--bg2);
+  }
+  .acc-card-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
   }
 </style>

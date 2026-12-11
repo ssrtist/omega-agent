@@ -415,10 +415,18 @@ export const APP_COMMANDS: readonly AppCommand[] = [
   },
   {
     id: 'account.signin',
-    label: 'Sign in…',
+    label: 'Add account…',
     icon: 'person_circle',
     group: 'Account',
-    help: 'Sign in to Antigravity CLI',
+    help: 'Sign in to another Antigravity CLI account',
+    palette: true,
+  },
+  {
+    id: 'account.manage',
+    label: 'Manage accounts…',
+    icon: 'person_circle',
+    group: 'Account',
+    help: 'Switch or manage saved Antigravity account profiles',
     palette: true,
   },
   {
@@ -426,7 +434,7 @@ export const APP_COMMANDS: readonly AppCommand[] = [
     label: 'Sign out…',
     icon: 'sign_out',
     group: 'Account',
-    help: 'Sign out of Antigravity CLI',
+    help: 'Sign out of the active Antigravity CLI account',
     palette: false,
   },
   {

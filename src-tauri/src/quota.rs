@@ -227,6 +227,19 @@ struct CachedQuota {
 
 static QUOTA_CACHE: OnceLock<Mutex<HashMap<String, CachedQuota>>> = OnceLock::new();
 
+/// Clear cached `agy usage` quota (e.g. after switching accounts or signing out).
+pub fn invalidate_quota_cache(agy_path: Option<&str>) {
+    if let Some(cache) = QUOTA_CACHE.get() {
+        if let Ok(mut g) = cache.lock() {
+            if let Some(p) = agy_path {
+                g.remove(p);
+            } else {
+                g.clear();
+            }
+        }
+    }
+}
+
 /// Fetch live quota via `agy usage`, cached for 5 minutes (`CRD-01`, `03 §4.9`).
 pub fn fetch_agy_quota(agy_path: &str, force_refresh: bool) -> Value {
     let cache = QUOTA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));

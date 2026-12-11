@@ -91,13 +91,34 @@
     <div class="fm-head">
       ANTIGRAVITY CLI ACCOUNT: {store.accountLogin ?? 'not signed in'}
     </div>
+    {#if store.accountProfiles.length > 1 || (!store.accountLogin && store.accountProfiles.length > 0)}
+      {#each store.accountProfiles as prof (prof.id)}
+        <button
+          type="button"
+          class="fm-row"
+          role="menuitem"
+          disabled={store.accountBusy || !prof.hasCredential}
+          onclick={() => (prof.active ? store.closeAllMenus() : store.switchAccount(prof.id))}
+        >
+          <Icon name="person_circle" size={16} />
+          <span class="fm-lbl">{prof.active ? `✓ ${prof.label}` : `Switch to ${prof.label}`}</span>
+          <span class="fm-path" title={prof.email}>{prof.email}</span>
+        </button>
+      {/each}
+    {/if}
     <button type="button" class="fm-row" role="menuitem" onclick={() => run('account.signin')}>
       <Icon name="person_circle" size={16} />
-      <span class="fm-lbl">{store.accountLogin ? 'Sign in another account…' : 'Sign in…'}</span>
+      <span class="fm-lbl">{store.accountLogin ? 'Add account…' : 'Sign in…'}</span>
     </button>
-    <button type="button" class="fm-row" role="menuitem" onclick={() => run('account.signout')}>
-      <Icon name="sign_out" size={16} />
-      <span class="fm-lbl">Sign out…</span>
+    {#if store.accountLogin}
+      <button type="button" class="fm-row" role="menuitem" onclick={() => run('account.signout')}>
+        <Icon name="sign_out" size={16} />
+        <span class="fm-lbl">Sign out</span>
+      </button>
+    {/if}
+    <button type="button" class="fm-row" role="menuitem" onclick={() => run('account.manage')}>
+      <Icon name="settings" size={16} />
+      <span class="fm-lbl">Manage accounts…</span>
     </button>
     <button type="button" class="fm-row" role="menuitem" onclick={() => run('account.secrets')}>
       <Icon name="key" size={16} />

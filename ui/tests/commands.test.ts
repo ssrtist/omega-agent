@@ -41,6 +41,10 @@ test('RIB-01 / WIN-01: tooltips include keys, signout is excluded from palette, 
   assert.ok(signout);
   assert.equal(signout.palette, false);
 
+  const manageAcc = getCommand('account.manage');
+  assert.ok(manageAcc);
+  assert.equal(manageAcc.palette, true);
+
   const automate = getCommand('automate.dialog');
   assert.ok(automate?.visible);
   assert.equal(automate.visible(baseCtx), false);

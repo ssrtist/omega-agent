@@ -71,6 +71,7 @@ export const SETTINGS_INDEX: readonly SettingIndexItem[] = [
   { id: 'instructions.editor', page: 'instructions', pageLabel: 'Instructions', label: 'Standing & startup instructions', keywords: 'instructions standing startup prompt tokens' },
   { id: 'project.folder', page: 'project', pageLabel: 'Project folder', label: 'Current project folder', keywords: 'workspace folder reveal open' },
   { id: 'accounts.agy', page: 'accounts', pageLabel: 'Accounts', label: 'Antigravity CLI account & quota', keywords: 'account sign in usage quota' },
+  { id: 'accounts.profiles', page: 'accounts', pageLabel: 'Accounts', label: 'Account profiles & switching', keywords: 'account profiles switch multi login sign out' },
   { id: 'advanced.config', page: 'advanced', pageLabel: 'Advanced', label: 'Configuration & update URL', keywords: 'config.json update url home folder', configRestart: true },
   { id: 'advanced.history', page: 'advanced', pageLabel: 'Advanced', label: 'Conversation history chunk size', keywords: 'large session history mb chunk' },
   { id: 'advanced.work_cache', page: 'advanced', pageLabel: 'Advanced', label: 'Work caches (DPAPI encrypted)', keywords: 'cache offline email clear work caches' },

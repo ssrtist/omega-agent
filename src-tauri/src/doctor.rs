@@ -179,14 +179,29 @@ pub fn run_doctor(
     }
 
     // 4. Sign-in / quota check (core)
+    let active_cred = crate::accounts::inspect_active_cred(crate::accounts::AGY_CRED_TARGET);
     let quota = crate::quota::fetch_agy_quota(&engine_info.path, false);
-    if quota.get("available").and_then(|v| v.as_bool()).unwrap_or(false) {
+    let quota_ok = quota.get("available").and_then(|v| v.as_bool()).unwrap_or(false);
+    if active_cred.is_some() || quota_ok {
+        let email_part = active_cred
+            .as_ref()
+            .map(|c| c.email.as_str())
+            .unwrap_or("Signed in");
+        let quota_part = quota
+            .get("summary")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let detail = if quota_part.is_empty() {
+            email_part.to_string()
+        } else {
+            format!("{email_part} · {quota_part}")
+        };
         checks.push(json!({
             "id": "signin",
             "label": "Antigravity sign-in",
             "core": true,
             "status": "ok",
-            "detail": quota.get("summary").and_then(|v| v.as_str()).unwrap_or("Signed in"),
+            "detail": detail,
             "fix": null
         }));
     } else {
