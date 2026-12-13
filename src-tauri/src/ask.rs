@@ -1,4 +1,4 @@
-//! File-based `harness-ask` watcher, cooperative inbox, and detached relay monitor (`03 §6`, `ASK-*`, `INB-*`, `RLY-*`).
+//! File-based `omega-ask` watcher, cooperative inbox, and detached relay monitor (`03 §6`, `ASK-*`, `INB-*`, `RLY-*`).
 
 use crate::sessions;
 use serde::{Deserialize, Serialize};

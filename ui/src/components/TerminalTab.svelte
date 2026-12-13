@@ -240,10 +240,10 @@
       return true;
     });
 
-    // TRM-04: Terminal key handling & Simple Harness layout-key passthrough
+    // TRM-04: Terminal key handling & Omega Agent layout-key passthrough
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type !== 'keydown') return true;
-      // Pass Alt+1..4 / Alt+` and Ctrl+Tab / Ctrl+Shift+PgUp/PgDn to Simple Harness
+      // Pass Alt+1..4 / Alt+` and Ctrl+Tab / Ctrl+Shift+PgUp/PgDn to Omega Agent
       if (ev.altKey && !ev.ctrlKey && (['1', '2', '3', '4'].includes(ev.key) || ev.code === 'Backquote')) {
         return false;
       }

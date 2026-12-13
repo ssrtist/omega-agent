@@ -15,7 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-const ENTROPY_BYTES: &[u8] = b"SimpleHarness work cache v1";
+const ENTROPY_BYTES: &[u8] = b"OmegaAgent work cache v1";
 const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x01;
 const MS_PER_DAY: u64 = 86_400_000;
 
@@ -55,7 +55,7 @@ extern "system" {
     fn LocalFree(hmem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
 }
 
-/// Encrypt raw bytes using Windows DPAPI CurrentUser scope with `SimpleHarness work cache v1` entropy (`WC-02`).
+/// Encrypt raw bytes using Windows DPAPI CurrentUser scope with `OmegaAgent work cache v1` entropy (`WC-02`).
 pub fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
     #[cfg(windows)]
     unsafe {

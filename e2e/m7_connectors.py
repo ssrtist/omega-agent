@@ -1,4 +1,4 @@
-"""Milestone 7 E2E verification over WebView2 CDP against real harness.exe + cli_stub.py.
+"""Milestone 7 E2E verification over WebView2 CDP against real omega.exe + cli_stub.py.
 
 Verifies:
 - WRK-01 / GIT-01 / MYI-01: Left pane Work mode shows Git repos, My items, and custom work types
@@ -20,10 +20,10 @@ import urllib.request
 from playwright.sync_api import sync_playwright
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "harness.exe"
+HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "omega.exe"
 CLI_STUB = REPO_ROOT / "e2e" / "stubs" / "cli_stub.py"
 CDP_PORT = 9577
-TASK_NAME = "SimpleHarnessE2EM7"
+TASK_NAME = "OmegaAgentE2EM7"
 
 
 def is_admin() -> bool:
@@ -75,7 +75,7 @@ def main() -> int:
     wv2_dir = tmp_root / "wv2"
     ws_dir = tmp_root / "m7-project"
     ws_dir.mkdir(parents=True, exist_ok=True)
-    inst_file = ws_dir / ".simple-harness" / "instance.json"
+    inst_file = ws_dir / ".omega" / "instance.json"
 
     browser_args = (
         f"--remote-debugging-port={CDP_PORT} "

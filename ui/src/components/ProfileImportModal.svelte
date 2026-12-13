@@ -82,7 +82,7 @@
       rows="6"
       class="pi-in mono"
       bind:value={rawJson}
-      placeholder="Paste simple-harness-profile JSON here…"
+      placeholder="Paste omega-profile JSON here…"
       aria-label="Profile JSON"
     ></textarea>
 

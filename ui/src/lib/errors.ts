@@ -71,7 +71,7 @@ export function classifyError(rawText: string): ClassifiedError {
     return {
       code: 'not_installed',
       title: 'Antigravity CLI not found',
-      summary: 'Simple Harness could not launch agy.exe. Check your PATH or Settings.',
+      summary: 'Omega Agent could not launch agy.exe. Check your PATH or Settings.',
       severity: 'error',
       transient: false,
       actionLabel: 'Open Doctor',

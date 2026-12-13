@@ -17,6 +17,7 @@ struct EmbedState {
     visible: bool,
     lock_pattern: Option<String>,
     lock_allow: Vec<String>,
+    hide_css: Option<String>,
 }
 
 static EMBED_STATE: Mutex<EmbedState> = Mutex::new(EmbedState {
@@ -27,7 +28,15 @@ static EMBED_STATE: Mutex<EmbedState> = Mutex::new(EmbedState {
     visible: false,
     lock_pattern: None,
     lock_allow: Vec::new(),
+    hide_css: None,
 });
+
+fn hide_css_script(css: &str) -> String {
+    let lit = serde_json::to_string(css).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        "(function(){{var id='__sh_hide_css';var el=document.getElementById(id);if(!el){{el=document.createElement('style');el.id=id;(document.head||document.documentElement).appendChild(el);}}el.textContent={lit};}})();"
+    )
+}
 
 /// Validate `hideSiteChromeCss` (`03 §10.1`, `BRW-03`): <= 8 KB, no `@import`, `url(`, `expression(`, `behavior:`.
 pub fn validate_hide_css(css: &str) -> Result<(), String> {
@@ -80,10 +89,13 @@ pub fn handle_embed(app: &AppHandle, action: &str, args: &Value) -> Result<Value
             let seq = args.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
             let epoch = args.get("epoch").and_then(|v| v.as_u64()).unwrap_or(0);
 
-            if let Some(css) = args.get("hideCss").and_then(|v| v.as_str()) {
-                if !css.trim().is_empty() {
-                    validate_hide_css(css)?;
-                }
+            let hide_css_opt = args
+                .get("hideCss")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            if let Some(ref css) = hide_css_opt {
+                validate_hide_css(css)?;
             }
 
             let (reused, gen) = {
@@ -101,6 +113,7 @@ pub fn handle_embed(app: &AppHandle, action: &str, args: &Value) -> Result<Value
                     st.current_url = url_str.to_string();
                 }
                 st.visible = true;
+                st.hide_css = hide_css_opt.clone();
                 st.lock_pattern = args
                     .pointer("/lock/pattern")
                     .and_then(|v| v.as_str())
@@ -126,10 +139,13 @@ pub fn handle_embed(app: &AppHandle, action: &str, args: &Value) -> Result<Value
                 if !reused {
                     let _ = child.navigate(parsed);
                 }
+                if let Some(ref css) = hide_css_opt {
+                    let _ = child.eval(&hide_css_script(css));
+                }
                 let _ = child.show();
             } else if let Some(main_win) = app.get_window("main") {
                 let app_for_nav = app_clone.clone();
-                let builder = WebviewBuilder::new(CHILD_LABEL, WebviewUrl::External(parsed))
+                let mut builder = WebviewBuilder::new(CHILD_LABEL, WebviewUrl::External(parsed))
                     .on_navigation(move |target_url| {
                         let u = target_url.as_str().to_string();
                         let allowed = EMBED_STATE
@@ -153,6 +169,9 @@ pub fn handle_embed(app: &AppHandle, action: &str, args: &Value) -> Result<Value
                         let _ = app_for_nav.emit("sh", json!({ "kind": "embed-nav", "url": u }));
                         true
                     });
+                if let Some(ref css) = hide_css_opt {
+                    builder = builder.initialization_script(&hide_css_script(css));
+                }
                 let _ = main_win.add_child(
                     builder,
                     LogicalPosition::new(x, y),

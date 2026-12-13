@@ -156,7 +156,7 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
     id: 'concepts',
     part: 2,
     title: '2. Concepts (Sessions, ACP, Scoped permissions)',
-    body: 'Simple Harness runs interactive sessions over warm Antigravity ACP processes (agy acp --stdio) for fast follow-ups and interactive Scoped permission cards, and falls back cleanly to agy -p stream-json whenever needed.',
+    body: 'Omega Agent runs interactive sessions over warm Antigravity ACP processes (agy acp --stdio) for fast follow-ups and interactive Scoped permission cards, and falls back cleanly to agy -p stream-json whenever needed.',
   },
   {
     id: 'everyday-tasks',
@@ -186,7 +186,7 @@ export const GUIDE_SECTIONS: readonly GuideSection[] = [
 export const FEATURE_HIGHLIGHTS: readonly { area: string; summary: string }[] = [
   { area: 'Engines', summary: 'Warm agy acp --stdio primary engine + agy -p stream-json secondary & fallback.' },
   { area: 'Permissions', summary: 'Allow all, Scoped (fail-closed PowerShell parser + interactive cards + audit JSONL), and Read only.' },
-  { area: 'Questions & Inbox', summary: 'Mid-turn harness-ask cards with recommended choices, cooperative inbox, and detached relays.' },
+  { area: 'Questions & Inbox', summary: 'Mid-turn omega-ask cards with recommended choices, cooperative inbox, and detached relays.' },
   { area: 'Context & Quota', summary: 'Context ring, prompt cache chip, live agy usage quota readout, and Hand off.' },
   { area: 'Right Pane', summary: 'Artifacts previews (Markdown, code, CSV, images, folder manager, repo, embedded browser), live Steps, and Help.' },
   { area: 'Work & Connectors', summary: 'Built-in Git repos and My items plus generic CLI and Web connector hooks with Credential Manager secrets.' },

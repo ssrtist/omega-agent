@@ -1,4 +1,4 @@
-//! `harness-ask.exe` — mid-turn user-question, cooperative inbox, and detached relay CLI (`03 §6.3`, `ASK-01..13`, `INB-01`, `RLY-01`).
+//! `omega-ask.exe` — mid-turn user-question, cooperative inbox, and detached relay CLI (`03 §6.3`, `ASK-01..13`, `INB-01`, `RLY-01`).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -186,7 +186,7 @@ fn run_inbox(ask_dir: &Path, sid: &str) -> i32 {
     }) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("harness-ask --inbox error: {e}");
+            eprintln!("omega-ask --inbox error: {e}");
             return 1;
         }
     };
@@ -237,8 +237,8 @@ fn run_relay_register(
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
             env::var("USERPROFILE")
-                .map(|u| PathBuf::from(u).join(".simple-harness"))
-                .unwrap_or_else(|_| PathBuf::from(".simple-harness"))
+                .map(|u| PathBuf::from(u).join(".omega"))
+                .unwrap_or_else(|_| PathBuf::from(".omega"))
         });
     let _ = fs::create_dir_all(&sh_home);
     let lin_path = sh_home.join("relay-lineage.json");
@@ -261,7 +261,7 @@ fn run_relay_register(
     });
 
     println!(
-        "RELAY REGISTERED: Simple Harness shows relay {} ({}). Keep checking it: `harness-ask --relay-status {} --wait 240` (initial_wait 270), with `harness-ask --inbox` between checks.",
+        "RELAY REGISTERED: Omega Agent shows relay {} ({}). Keep checking it: `omega-ask --relay-status {} --wait 240` (initial_wait 270), with `omega-ask --inbox` between checks.",
         if label.is_empty() { relay_id } else { label },
         relay_id,
         relay_id
@@ -312,7 +312,7 @@ fn run_relay_status(relay_id: &str, wait_secs: u64) -> i32 {
         if state != "RUNNING" || now_ms() >= deadline {
             println!("RELAY STATUS: {state} - {relay_id} ({relay_id})");
             if state == "RUNNING" {
-                println!("NEXT: run `harness-ask --inbox` then `harness-ask --relay-status {relay_id} --wait 240`.");
+                println!("NEXT: run `omega-ask --inbox` then `omega-ask --relay-status {relay_id} --wait 240`.");
             } else {
                 println!("NEXT: read the relay's final answer and continue.");
             }
@@ -365,7 +365,7 @@ fn poll_for_answer(
         if closed_path.exists() {
             let _ = fs::remove_file(&req_path);
             println!(
-                "NO ANSWER: Simple Harness was closed. Proceed on a stated assumption and say so in your final answer."
+                "NO ANSWER: Omega Agent was closed. Proceed on a stated assumption and say so in your final answer."
             );
             return 0;
         }
@@ -388,7 +388,7 @@ fn poll_for_answer(
             let _ = atomic_write_json(&req_path, &req);
             let mins_so_far = ((now.saturating_sub(created_ms)) / 60_000).max(1);
             println!(
-                "STILL WAITING: no answer yet to question {rid} ({mins_so_far} min so far); it stays open in Simple Harness. Keep waiting: run `harness-ask --wait {rid}` now."
+                "STILL WAITING: no answer yet to question {rid} ({mins_so_far} min so far); it stays open in Omega Agent. Keep waiting: run `omega-ask --wait {rid}` now."
             );
             return 0;
         }
@@ -401,12 +401,12 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         eprintln!(
-            "Usage:\n  harness-ask \"question\" [choice ...] [--recommend N] [--from NAME] [--timeout SECONDS]\n  harness-ask --file QUESTION.md [choice ...]\n  harness-ask --wait QUESTION-ID\n  harness-ask --inbox\n  harness-ask --relay SESSION-ID [--status-file PATH] [--name LABEL]\n  harness-ask --relay-status SESSION-ID [--wait SECONDS]"
+            "Usage:\n  omega-ask \"question\" [choice ...] [--recommend N] [--from NAME] [--timeout SECONDS]\n  omega-ask --file QUESTION.md [choice ...]\n  omega-ask --wait QUESTION-ID\n  omega-ask --inbox\n  omega-ask --relay SESSION-ID [--status-file PATH] [--name LABEL]\n  omega-ask --relay-status SESSION-ID [--wait SECONDS]"
         );
         process::exit(if args.is_empty() { 2 } else { 0 });
     }
 
-    // `--relay-status` works outside a Simple Harness turn (`03 §6.7`)
+    // `--relay-status` works outside a Omega Agent turn (`03 §6.7`)
     if args[0] == "--relay-status" {
         if args.len() < 2 {
             eprintln!("Missing SESSION-ID for --relay-status");
@@ -429,14 +429,14 @@ fn main() {
     let ask_dir = match env::var("SH_ASK_DIR") {
         Ok(d) if !d.trim().is_empty() => PathBuf::from(d),
         _ => {
-            eprintln!("harness-ask must be run inside a Simple Harness turn (SH_ASK_DIR missing).");
+            eprintln!("omega-ask must be run inside a Omega Agent turn (SH_ASK_DIR missing).");
             process::exit(2);
         }
     };
     let raw_sid = match env::var("SH_SESSION_ID") {
         Ok(s) if !s.trim().is_empty() => s,
         _ => {
-            eprintln!("harness-ask must be run inside a Simple Harness turn (SH_SESSION_ID missing).");
+            eprintln!("omega-ask must be run inside a Omega Agent turn (SH_SESSION_ID missing).");
             process::exit(2);
         }
     };
@@ -479,7 +479,7 @@ fn main() {
     let ask_mode = env::var("SH_ASK_MODE").unwrap_or_else(|_| "on".to_string());
     if ask_mode.eq_ignore_ascii_case("off") {
         println!(
-            "NO ANSWER: questions are switched off in Simple Harness (Settings > Engine). Proceed on a stated assumption and say so in your final answer."
+            "NO ANSWER: questions are switched off in Omega Agent (Settings > Engine). Proceed on a stated assumption and say so in your final answer."
         );
         process::exit(0);
     }

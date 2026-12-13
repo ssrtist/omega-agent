@@ -1,5 +1,5 @@
 /**
- * Permissions & `harness-ask` helpers (`PRM-01..12`, `ASK-04..09`).
+ * Permissions & `omega-ask` helpers (`PRM-01..12`, `ASK-04..09`).
  * `GET_READ_ONLY` is pinned 1-to-1 to `shellperm::CLASSIC_READ_ONLY` (34 names) by unit tests.
  */
 
@@ -193,7 +193,7 @@ export function parseReadOnlyFallbackQuestion(markdown: string, sid: string): Op
 }
 
 /**
- * ASK-09: Detect whether a PowerShell command actually invokes `harness-ask` in command position
+ * ASK-09: Detect whether a PowerShell command actually invokes `omega-ask` in command position
  * (respecting PowerShell single/double quoting; backslash is NOT an escape).
  */
 export function commandStartsWithHarnessAsk(command: string): boolean {
@@ -250,7 +250,7 @@ export function commandStartsWithHarnessAsk(command: string): boolean {
   for (const p of parts) {
     const first = p.split(/\s+/)[0]?.toLowerCase() ?? '';
     const cleaned = first.replace(/\.exe$/, '');
-    if (cleaned === 'harness-ask' || cleaned.endsWith('\\harness-ask') || cleaned.endsWith('/harness-ask')) {
+    if (cleaned === 'omega-ask' || cleaned.endsWith('\\omega-ask') || cleaned.endsWith('/omega-ask')) {
       return true;
     }
   }

@@ -1,5 +1,5 @@
 param(
-    [string]$Dest = "$env:LOCALAPPDATA\Programs\SimpleHarness",
+    [string]$Dest = "$env:LOCALAPPDATA\Programs\OmegaAgent",
     [switch]$NoDoctor,
     [switch]$Yes,
     [switch]$DryRun,
@@ -9,12 +9,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Exe = Join-Path $PSScriptRoot 'harness.exe'
+$Exe = Join-Path $PSScriptRoot 'omega.exe'
 if (-not (Test-Path $Exe)) {
-    $Exe = Join-Path (Join-Path $PSScriptRoot 'SimpleHarness') 'harness.exe'
+    $Exe = Join-Path (Join-Path $PSScriptRoot 'OmegaAgent') 'omega.exe'
 }
 if (-not (Test-Path $Exe)) {
-    Write-Error "Could not locate harness.exe next to install.ps1."
+    Write-Error "Could not locate omega.exe next to install.ps1."
     exit 1
 }
 

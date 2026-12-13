@@ -163,7 +163,7 @@ function mockCall<T>(cmd: string, _args: Record<string, unknown>): T {
         engineId: 'agy',
         engineName: 'Antigravity CLI',
         agyPath: 'agy',
-        shHome: '~\\.simple-harness',
+        shHome: '~\\.omega',
         workspace: 'C:\\working\\demo',
         workspaceName: 'demo',
         defaultCwd: 'C:\\working\\demo',
@@ -211,10 +211,13 @@ function mockCall<T>(cmd: string, _args: Record<string, unknown>): T {
       return { last: 'C:\\working\\demo', recent: [] } as T;
     case 'about_static':
       return {
+        productName: 'Omega Agent',
+        fullName: 'Omega Agent - Unified AI Session Manager',
+        shortName: 'omega',
         version: '1.0.0',
         backend: 'Tauri · Rust',
         engineName: 'Antigravity CLI',
-        shHome: '~\\.simple-harness',
+        shHome: '~\\.omega',
       } as T;
     case 'work_types_list':
       return [

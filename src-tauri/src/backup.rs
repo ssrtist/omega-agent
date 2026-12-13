@@ -74,7 +74,7 @@ fn collect_backup_files(
             collect_backup_files(root, &p, include_work_caches, out)?;
         } else if meta.is_file() && should_include_rel(&rel, include_work_caches) {
             if let Ok(bytes) = fs::read(&p) {
-                out.push((format!(".simple-harness/{rel}"), bytes));
+                out.push((format!(".omega/{rel}"), bytes));
             }
         }
     }
@@ -89,7 +89,7 @@ pub fn state_backup(
 ) -> Result<Value, String> {
     let target = match out_path {
         Some(p) => p.to_path_buf(),
-        None => user_home().join(format!("simple-harness-backup-{}.zip", now_epoch_ms())),
+        None => user_home().join(format!("omega-backup-{}.zip", now_epoch_ms())),
     };
     if !target
         .to_string_lossy()
@@ -99,7 +99,7 @@ pub fn state_backup(
         return Err("Backup target path must end with .zip.".into());
     }
     if target.starts_with(sh_home) {
-        return Err("Backup target cannot be inside the Simple Harness home folder.".into());
+        return Err("Backup target cannot be inside the Omega Agent home folder.".into());
     }
 
     let mut entries = Vec::new();
@@ -130,13 +130,13 @@ pub fn state_restore(sh_home: &Path, archive: &Path) -> Result<Value, String> {
     let entries = read_zip_entries_at(archive, 0, None)?;
     let mut has_core_json = false;
     for (info, _) in &entries {
-        if !info.name.starts_with(".simple-harness/") {
+        if !info.name.starts_with(".omega/") {
             return Err(format!(
-                "Archive entry '{}' is outside '.simple-harness/'.",
+                "Archive entry '{}' is outside '.omega/'.",
                 info.name
             ));
         }
-        if info.name == ".simple-harness/config.json" || info.name == ".simple-harness/global.json" {
+        if info.name == ".omega/config.json" || info.name == ".omega/global.json" {
             has_core_json = true;
         }
     }
@@ -156,7 +156,7 @@ pub fn state_restore(sh_home: &Path, archive: &Path) -> Result<Value, String> {
     for (info, data) in &entries {
         let rel = info
             .name
-            .strip_prefix(".simple-harness/")
+            .strip_prefix(".omega/")
             .unwrap_or(&info.name);
         let dest = stage.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
         if let Some(p) = dest.parent() {
@@ -199,7 +199,7 @@ mod tests {
     fn bak_01_02_wc_08_backup_excludes_work_cache_by_default_and_includes_encrypted_when_ticked() {
         let root = std::env::temp_dir().join(format!("sh-bak-{}", now_epoch_ms()));
         let _ = fs::remove_dir_all(&root);
-        let home = root.join(".simple-harness");
+        let home = root.join(".omega");
         fs::create_dir_all(&home).unwrap();
         fs::write(home.join("config.json"), b"{\"agyPath\":\"agy\"}").unwrap();
         fs::write(home.join("global.json"), b"{\"theme\":\"dark\"}").unwrap();

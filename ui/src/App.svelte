@@ -314,7 +314,11 @@
     const leftTrack = l.leftInGrid ? `${l.leftWidth}px` : `${RAIL_WIDTH}px`;
     const leftSplit = l.leftInGrid ? `${SPLITTER_WIDTH}px` : '0px';
     const rightSplit = l.rightInGrid ? `${SPLITTER_WIDTH}px` : '0px';
-    const rightTrack = l.rightInGrid ? `${l.rightWidth}px` : '0px';
+    const rightTrack = l.rightInGrid
+      ? `${l.rightWidth}px`
+      : store.rightCollapsed
+        ? '22px'
+        : '0px';
     return `${leftTrack} ${leftSplit} minmax(0, 1fr) ${rightSplit} ${rightTrack}`;
   });
 </script>
@@ -412,7 +416,7 @@
           </div>
         {:else}
           <div class="empty-home">
-            <h2>Simple Harness</h2>
+            <h2>Omega Agent</h2>
             <p>Pick a session under Sessions on the left, or start a new one.</p>
             <button type="button" class="home-new-btn" onclick={() => store.openNewDraft()}>
               <Icon name="add" size={14} />
@@ -449,9 +453,11 @@
       }}
     ></div>
 
-    <!-- Right pane in-grid -->
+    <!-- Right pane in-grid (or 22 px collapsed edge strip, never overlapping centre/ribbon) -->
     {#if store.layout.rightInGrid}
       <RightPane />
+    {:else if store.rightCollapsed}
+      <RightPane collapsedEdge={true} />
     {:else}
       <div></div>
     {/if}
@@ -478,10 +484,6 @@
       </div>
     {/if}
   </main>
-
-  {#if store.rightCollapsed}
-    <RightPane collapsedEdge={true} />
-  {/if}
 
   <StatusBar />
 

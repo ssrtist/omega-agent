@@ -1,9 +1,9 @@
-"""Milestone 3 E2E verification over WebView2 CDP against real harness.exe + harness-ask.exe + agy acp --stdio.
+"""Milestone 3 E2E verification over WebView2 CDP against real omega.exe + omega-ask.exe + agy acp --stdio.
 
 Verifies:
 - ENG-02 / ENG-03 / ENG-04 / ENG-09: Live `agy acp --stdio` warm turn + follow-up turn on same warm host
-- ASK-01..07: Real `harness-ask.exe` spawns -> amber QuestionCard appears in UI -> Alt+R picks recommended choice -> `USER ANSWER:` printed to stdout
-- INB-01: Real `harness-ask.exe --inbox` round-trip (`INBOX: empty`)
+- ASK-01..07: Real `omega-ask.exe` spawns -> amber QuestionCard appears in UI -> Alt+R picks recommended choice -> `USER ANSWER:` printed to stdout
+- INB-01: Real `omega-ask.exe --inbox` round-trip (`INBOX: empty`)
 - PRM-03: Ctrl+Shift+P cycles session permissions cleanly
 - PRD-11 / PRD-13: Zero em dashes, clean shutdown (ending warm ACP host) & instance.json cleanup
 """
@@ -20,10 +20,10 @@ import urllib.request
 from playwright.sync_api import sync_playwright
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "harness.exe"
-ASK_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "harness-ask.exe"
+HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "omega.exe"
+ASK_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "omega-ask.exe"
 CDP_PORT = 9573
-TASK_NAME = "SimpleHarnessE2EM3"
+TASK_NAME = "OmegaAgentE2EM3"
 
 
 def is_admin() -> bool:
@@ -72,8 +72,8 @@ def main() -> int:
     wv2_dir = tmp_root / "wv2"
     ws_dir = tmp_root / "m3-project"
     ws_dir.mkdir(parents=True, exist_ok=True)
-    inst_file = ws_dir / ".simple-harness" / "instance.json"
-    ask_dir = ws_dir / ".simple-harness" / "asks"
+    inst_file = ws_dir / ".omega" / "instance.json"
+    ask_dir = ws_dir / ".omega" / "asks"
 
     browser_args = (
         f"--remote-debugging-port={CDP_PORT} "
@@ -136,7 +136,7 @@ def main() -> int:
                     break
                 time.sleep(0.25)
 
-            assert page is not None, "Could not find Simple Harness main webview page"
+            assert page is not None, "Could not find Omega Agent main webview page"
             page.wait_for_selector(".app", timeout=15000)
             page.wait_for_function("() => !document.querySelector('.splash')", timeout=10000)
 
@@ -194,15 +194,15 @@ def main() -> int:
                 time.sleep(0.25)
             # Also check workspace.json tabs for active session id
             if not active_sid:
-                ws_json = ws_dir / ".simple-harness" / "workspace.json"
+                ws_json = ws_dir / ".omega" / "workspace.json"
                 if ws_json.is_file():
                     wdata = json.loads(ws_json.read_text(encoding="utf-8"))
                     tabs = wdata.get("tabs", [])
                     if tabs:
                         active_sid = tabs[0].get("id")
-            assert active_sid, "Could not determine active session id for harness-ask test"
+            assert active_sid, "Could not determine active session id for omega-ask test"
 
-            # 2. Real `harness-ask.exe` round-trip through live Simple Harness UI (ASK-01..07)
+            # 2. Real `omega-ask.exe` round-trip through live Omega Agent UI (ASK-01..07)
             ask_env = os.environ.copy()
             ask_env["SH_ASK_DIR"] = str(ask_dir)
             ask_env["SH_SESSION_ID"] = active_sid
@@ -231,11 +231,11 @@ def main() -> int:
             page.keyboard.press("Alt+r")
             page.wait_for_function("() => !document.querySelector('.ask-card')", timeout=8000)
             out, err = ask_proc.communicate(timeout=10)
-            assert ask_proc.returncode == 0, f"harness-ask exited {ask_proc.returncode}: {err}"
-            assert "USER ANSWER: Beta (recommended)" in out, f"Unexpected harness-ask output: {out}"
-            print("[OK] ASK-01..07: Real harness-ask.exe question card rendered, answered via Alt+R -> USER ANSWER")
+            assert ask_proc.returncode == 0, f"omega-ask exited {ask_proc.returncode}: {err}"
+            assert "USER ANSWER: Beta (recommended)" in out, f"Unexpected omega-ask output: {out}"
+            print("[OK] ASK-01..07: Real omega-ask.exe question card rendered, answered via Alt+R -> USER ANSWER")
 
-            # 3. Real `harness-ask.exe --inbox` check (INB-01)
+            # 3. Real `omega-ask.exe --inbox` check (INB-01)
             inb_res = subprocess.run(
                 [str(ASK_EXE), "--inbox"],
                 env=ask_env,
@@ -244,7 +244,7 @@ def main() -> int:
                 timeout=10,
             )
             assert inb_res.returncode == 0 and "INBOX: empty" in inb_res.stdout, f"Unexpected inbox: {inb_res.stdout}"
-            print("[OK] INB-01: Real harness-ask.exe --inbox returned INBOX: empty")
+            print("[OK] INB-01: Real omega-ask.exe --inbox returned INBOX: empty")
 
             # 4. Ctrl+Shift+P cycles permissions cleanly (PRM-03)
             page.keyboard.press("Control+Shift+p")

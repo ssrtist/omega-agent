@@ -151,7 +151,7 @@ impl AcpHost {
             .env("SH_ASK_TIMEOUT", params.ask_timeout_s.to_string())
             .env("SH_ACP_OWNER", std::process::id().to_string());
 
-        // Prepend exe dir to PATH so `harness-ask` is directly callable (`ENG-10`)
+        // Prepend exe dir to PATH so `omega-ask` is directly callable (`ENG-10`)
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 let cur_path = std::env::var("PATH").unwrap_or_default();
@@ -219,7 +219,7 @@ impl AcpHost {
                 "protocolVersion": 1,
                 "clientCapabilities": {},
                 "clientInfo": {
-                    "name": "simple-harness",
+                    "name": "omega",
                     "version": env!("CARGO_PKG_VERSION")
                 }
             }),
@@ -417,7 +417,7 @@ impl AcpHost {
                         "id": rpc_id,
                         "error": {
                             "code": -32601,
-                            "message": format!("Simple Harness does not support {m}")
+                            "message": format!("Omega Agent does not support {m}")
                         }
                     }));
                 }
@@ -1101,7 +1101,7 @@ impl AcpPool {
     }
 }
 
-/// Sweep warm ACP children left behind by crashed Simple Harness instances (`ENG-12`).
+/// Sweep warm ACP children left behind by crashed Omega Agent instances (`ENG-12`).
 pub fn sweep_orphans(sh_home: &Path) -> usize {
     let dir = sh_home.join("acp");
     let Ok(rd) = fs::read_dir(&dir) else {

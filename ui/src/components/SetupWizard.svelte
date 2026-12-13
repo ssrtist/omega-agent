@@ -59,9 +59,9 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_click_events_have_key_events -->
 <div class="sw-scrim" role="presentation">
-  <div class="sw-box" role="dialog" aria-modal="true" aria-label="Simple Harness Setup" tabindex="-1">
+  <div class="sw-box" role="dialog" aria-modal="true" aria-label="Omega Agent Setup" tabindex="-1">
     <header class="sw-head">
-      <h2>Simple Harness Setup (v{store.version})</h2>
+      <h2>Omega Agent Setup (v{store.version})</h2>
       <div class="sw-steps">
         {#each STEPS as s, i}
           <span class="sw-st" class:active={i === stepIdx} class:done={i < stepIdx}>
@@ -73,7 +73,7 @@
 
     <div class="sw-body">
       {#if stepIdx === 0}
-        <h3>Welcome to Simple Harness</h3>
+        <h3>Welcome to Omega Agent</h3>
         <p>Per-user desktop workplace for Antigravity CLI (agy). No administrator rights required.</p>
       {:else if stepIdx === 1}
         <h3>Install location</h3>
@@ -178,7 +178,7 @@
             Next
           </button>
         {:else}
-          <button type="button" class="sw-btn primary" onclick={onClose}>Launch Simple Harness</button>
+          <button type="button" class="sw-btn primary" onclick={onClose}>Launch Omega Agent</button>
         {/if}
       </div>
     </footer>

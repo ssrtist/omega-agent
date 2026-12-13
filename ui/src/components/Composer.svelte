@@ -1033,14 +1033,15 @@
   .ctrl-row {
     display: flex;
     align-items: center;
-    gap: 8px;
-    flex-wrap: nowrap;
-    overflow: hidden;
+    gap: 6px 8px;
+    flex-wrap: wrap;
+    min-width: 0;
   }
   .ctrl-item {
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    flex-shrink: 0;
     min-width: 0;
   }
   .ctrl-cap {
@@ -1054,7 +1055,7 @@
   }
   .ctrl-item select {
     height: 24px;
-    max-width: 180px;
+    max-width: 155px;
     padding: 0 6px;
     border: 1px solid var(--line);
     border-radius: var(--radius);
@@ -1064,6 +1065,7 @@
   .mic-btn {
     width: 24px;
     height: 24px;
+    flex-shrink: 0;
     border: 1px solid var(--line);
     border-radius: var(--radius);
     background: var(--panel);
@@ -1077,12 +1079,14 @@
     color: var(--err);
   }
   .ctrl-spacer {
-    flex: 1;
+    flex: 1 1 8px;
+    min-width: 4px;
   }
   .ctrl-hint {
     font-size: 11px;
     color: var(--dim);
     white-space: nowrap;
+    flex-shrink: 0;
   }
   .send-btn {
     flex-shrink: 0;

@@ -1,11 +1,11 @@
-//! Self-extracting setup stub `harness-setup.exe` (`03 §9.4`, `PKG-03`).
+//! Self-extracting setup stub `omega-setup.exe` (`03 §9.4`, `PKG-03`).
 //!
 //! Layout: `[stub bytes][appended STORE zip payload]` with 128-byte `PAYLOAD_INFO` patched by `package/build-package.ps1`.
 //! Exit codes: 0 ok, 1 failed, 2 cancelled/usage, 3 WebView2 missing, 4 payload damaged/missing.
 
-use harness_lib::doctor::detect_webview2_version;
-use harness_lib::secrets::sha256_hex;
-use harness_lib::zipread::extract_zip_at;
+use omega_lib::doctor::detect_webview2_version;
+use omega_lib::secrets::sha256_hex;
+use omega_lib::zipread::extract_zip_at;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::process::Command;
@@ -46,7 +46,7 @@ fn read_payload_info() -> (u64, u64, [u8; 32], String) {
 }
 
 fn report_error(msg: &str) {
-    eprintln!("Simple Harness setup: {msg}");
+    eprintln!("Omega Agent setup: {msg}");
 }
 
 fn main() {
@@ -57,7 +57,7 @@ fn main() {
     }
 
     if detect_webview2_version().is_none() {
-        report_error("Microsoft Edge WebView2 Runtime is required before installing Simple Harness.");
+        report_error("Microsoft Edge WebView2 Runtime is required before installing Omega Agent.");
         std::process::exit(3);
     }
 
@@ -92,7 +92,7 @@ fn main() {
     drop(payload_bytes);
 
     let tmp_dir = std::env::temp_dir().join(format!(
-        "harness-setup-{}-{}",
+        "omega-setup-{}-{}",
         if ver.is_empty() { "pkg" } else { &ver },
         std::process::id()
     ));
@@ -102,7 +102,7 @@ fn main() {
         std::process::exit(4);
     }
 
-    let inner_exe = tmp_dir.join("SimpleHarness").join("harness.exe");
+    let inner_exe = tmp_dir.join("OmegaAgent").join("omega.exe");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let is_quiet = args.iter().any(|a| a == "--quiet" || a == "--install");
 

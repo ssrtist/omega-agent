@@ -7,10 +7,10 @@
 
 <span
   class="brand-mark"
-  style="width:{size}px;height:{size}px;font-size:{Math.max(9, Math.round(size * 0.5))}px"
+  style="width:{size}px;height:{size}px;font-size:{Math.max(11, Math.round(size * 0.62))}px"
   aria-hidden="true"
 >
-  SH
+  Ω
 </span>
 
 <style>

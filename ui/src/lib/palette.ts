@@ -62,7 +62,7 @@ export const SETTINGS_INDEX: readonly SettingIndexItem[] = [
   { id: 'sessions.engine_rule', page: 'sessions', pageLabel: 'Sessions & models', label: 'Engine rules & network recovery', keywords: 'rule system prompt append network retry', powerOnly: true },
   { id: 'sessions.acp_cap', page: 'sessions', pageLabel: 'Sessions & models', label: 'Warm ACP processes cap', keywords: 'acp pool warm engine processes', powerOnly: true },
   { id: 'sessions.models', page: 'sessions', pageLabel: 'Sessions & models', label: 'Discovered Antigravity models', keywords: 'models gemini claude refresh' },
-  { id: 'agents.ask', page: 'agents', pageLabel: 'Agents & automation', label: 'Allow agents to ask questions', keywords: 'harness-ask question timeout choices' },
+  { id: 'agents.ask', page: 'agents', pageLabel: 'Agents & automation', label: 'Allow agents to ask questions', keywords: 'omega-ask question timeout choices' },
   { id: 'agents.relays', page: 'agents', pageLabel: 'Agents & automation', label: 'Relay completion notifications', keywords: 'relay inbox prompt subagent' },
   { id: 'agents.automations', page: 'agents', pageLabel: 'Agents & automation', label: 'Automations & chains', keywords: 'schedule chain automation trigger' },
   { id: 'connectors.manage', page: 'connectors', pageLabel: 'Connectors', label: 'Custom work types & secrets', keywords: 'connectors hooks cli web email messages' },

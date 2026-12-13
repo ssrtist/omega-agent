@@ -562,7 +562,7 @@ pub struct AcpArgSplit {
     pub shell_denied: bool,
 }
 
-/// Split policy flags for ACP (`03 §5.2`): strips `--allow-tool=shell(...)` into Simple Harness
+/// Split policy flags for ACP (`03 §5.2`): strips `--allow-tool=shell(...)` into Omega Agent
 /// allow rules so `;` compounds cannot slip past the CLI. Keeps `--deny-tool=shell(...)` both
 /// on the command line and in `rules.deny`.
 pub fn acp_args(flags: &[String], saved_prefixes: &[String], with_ask_bridge: bool) -> AcpArgSplit {
@@ -607,7 +607,7 @@ pub fn acp_args(flags: &[String], saved_prefixes: &[String], with_ask_bridge: bo
 
     if allow_all {
         if with_ask_bridge {
-            passthrough.push("--allow-tool=shell(harness-ask:*)".to_string());
+            passthrough.push("--allow-tool=shell(omega-ask:*)".to_string());
         }
         return AcpArgSplit {
             passthrough,
@@ -631,7 +631,7 @@ pub fn acp_args(flags: &[String], saved_prefixes: &[String], with_ask_bridge: bo
         };
     }
 
-    // Scoped policy on ACP: asks enabled, saved prefixes + harness-ask always allowed.
+    // Scoped policy on ACP: asks enabled, saved prefixes + omega-ask always allowed.
     rules.asks = true;
     for p in saved_prefixes {
         if let Ok(canon) = parse_prefix(p) {
@@ -641,7 +641,7 @@ pub fn acp_args(flags: &[String], saved_prefixes: &[String], with_ask_bridge: bo
         }
     }
     if with_ask_bridge {
-        if let Some(r) = ShellRule::parse("harness-ask:*") {
+        if let Some(r) = ShellRule::parse("omega-ask:*") {
             rules.allow.push(r);
         }
     }
@@ -1569,7 +1569,7 @@ pub fn verdict(rules: &ShellRules, cmd: &str) -> Verdict {
             }
             return Verdict::Ask {
                 suggest: None,
-                why: format!("Simple Harness cannot check this command part by part: {why}"),
+                why: format!("Omega Agent cannot check this command part by part: {why}"),
             };
         }
     };
@@ -1616,8 +1616,8 @@ pub fn verdict(rules: &ShellRules, cmd: &str) -> Verdict {
         let is_ro = read_only_part(part, &ws);
         let allow_rule = allowed_by(&ws, &rules.allow);
 
-        // `harness-ask` is always allowed with no holds
-        if cmd_str == "harness-ask" {
+        // `omega-ask` is always allowed with no holds
+        if cmd_str == "omega-ask" {
             continue;
         }
 
@@ -1842,10 +1842,10 @@ pub fn decide_request(
     has_asker: bool,
 ) -> Decision {
     let Some(r) = rules else {
-        return Decision::Reject("no Simple Harness shell rules".to_string());
+        return Decision::Reject("no Omega Agent shell rules".to_string());
     };
     if r.deny_all || r.is_empty() {
-        return Decision::Reject("no Simple Harness shell rules".to_string());
+        return Decision::Reject("no Omega Agent shell rules".to_string());
     }
 
     let kind = tool_call
@@ -1956,9 +1956,9 @@ mod tests {
             verdict(&r, "Get-ChildItem > out.txt"),
             Verdict::Ask { .. }
         ));
-        // harness-ask is always allowed
+        // omega-ask is always allowed
         assert_eq!(
-            verdict(&r, r#"harness-ask "Proceed?" Yes No"#),
+            verdict(&r, r#"omega-ask "Proceed?" Yes No"#),
             Verdict::Allowed
         );
     }

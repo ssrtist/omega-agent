@@ -1,26 +1,26 @@
 [package]
-name = "simple-harness"
+name = "omega-agent"
 version = "1.0.0"
-description = "Simple Harness"
+description = "Omega Agent - Unified AI Session Manager"
 edition = "2021"
-default-run = "harness"
+default-run = "omega"
 rust-version = "1.90"
 
 [lib]
-name = "harness_lib"
+name = "omega_lib"
 crate-type = ["rlib"]
 
 [[bin]]
-name = "harness"
+name = "omega"
 path = "src/main.rs"
 
 [[bin]]
-name = "harness-ask"
-path = "src/bin/harness-ask.rs"
+name = "omega-ask"
+path = "src/bin/omega-ask.rs"
 
 [[bin]]
-name = "harness-setup"
-path = "src/bin/harness-setup.rs"
+name = "omega-setup"
+path = "src/bin/omega-setup.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

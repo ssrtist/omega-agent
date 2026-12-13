@@ -133,7 +133,7 @@ impl Core {
         let _ = fs::create_dir_all(sh_home.join("shell"));
         let _ = fs::create_dir_all(sh_home.join("permissions"));
         let _ = fs::create_dir_all(sh_home.join("acp"));
-        let asks_dir = workspace.join(".simple-harness").join("asks");
+        let asks_dir = workspace.join(".omega").join("asks");
         let _ = fs::create_dir_all(&asks_dir);
         let _ = fs::remove_file(asks_dir.join("closed"));
 
@@ -179,6 +179,21 @@ impl Core {
             conn_conc,
         ));
 
+        // Seed persisted sessionId -> conversationId mappings from global.json once at startup
+        let mut seeded_conv_ids = HashMap::new();
+        let initial_global = load_global_at(&sh_home);
+        if let Some(meta_obj) = initial_global.get("meta").and_then(|m| m.as_object()) {
+            for (sid, entry) in meta_obj {
+                if let Some(cid) = entry
+                    .get("conversationId")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    seeded_conv_ids.insert(sid.clone(), cid.to_string());
+                }
+            }
+        }
+
         Self {
             sh_home,
             workspace,
@@ -193,6 +208,7 @@ impl Core {
             notify_tracker: Mutex::new(crate::triage::NewItemTracker::default()),
             inner: Mutex::new(Inner {
                 acp_cap: 8,
+                session_conv_ids: seeded_conv_ids,
                 ..Inner::default()
             }),
         }
@@ -645,7 +661,7 @@ impl Core {
             .stdout(Stdio::from(out_file))
             .stderr(Stdio::from(err_file))
             .env("SH_SESSION_ID", &sid)
-            .env("SH_ASK_DIR", self.workspace.join(".simple-harness").join("asks"))
+            .env("SH_ASK_DIR", self.workspace.join(".omega").join("asks"))
             .env("SH_ASK_MODE", &req.ask)
             .env("SH_ASK_TIMEOUT", req.ask_timeout.to_string());
         #[cfg(windows)]
@@ -1021,6 +1037,9 @@ impl Core {
                     .map(|a| a.len())
                     .unwrap_or(0);
                 Ok(json!({
+                    "productName": "Omega Agent",
+                    "fullName": "Omega Agent - Unified AI Session Manager",
+                    "shortName": "omega",
                     "version": env!("CARGO_PKG_VERSION"),
                     "exe": exe,
                     "tauri": "2",
@@ -1068,10 +1087,10 @@ impl Core {
                     g.closing = on;
                 }
                 if asks_closed {
-                    let marker = self.workspace.join(".simple-harness").join("asks").join("closed");
+                    let marker = self.workspace.join(".omega").join("asks").join("closed");
                     let _ = fs::write(&marker, b"1");
                     self.ask_mgr.skip_all(
-                        "Simple Harness was closed, so nobody can answer; the turn keeps running",
+                        "Omega Agent was closed, so nobody can answer; the turn keeps running",
                     );
                 }
                 Ok(json!({ "closing": on, "asksClosed": asks_closed }))
@@ -1149,11 +1168,14 @@ impl Core {
                             if let Ok(mut g) = self.inner.lock() {
                                 g.session_conv_ids.insert(id.to_string(), c.clone());
                             }
+                        } else if let Ok(mut g) = self.inner.lock() {
+                            g.session_conv_ids.insert(id.to_string(), id.to_string());
                         }
                         cid
                     })
                     .unwrap_or_else(|| id.to_string());
-                Ok(sessions::read_events(&real_id, offset, before, max_bytes))            }
+                Ok(sessions::read_events(&real_id, offset, before, max_bytes))
+            }
             "search_sessions" => {
                 let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
                 let role = args.get("role").and_then(|v| v.as_str());
@@ -1903,7 +1925,7 @@ impl Core {
             }
             "notify_show" => {
                 let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("app");
-                let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("Simple Harness");
+                let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("Omega Agent");
                 let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
                 let tag = args.get("tag").and_then(|v| v.as_str());
                 let group = args.get("group").and_then(|v| v.as_str());
@@ -2309,7 +2331,7 @@ impl Core {
             }
             // ---- Profiles, Instructions, Skills, Custom Agents & Automations (M9) ----
             "profile_export" => {
-                let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("Simple Harness Profile");
+                let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("Omega Agent Profile");
                 let only_id = args.get("typeId").and_then(|v| v.as_str());
                 Ok(crate::profiles::export_profile(&self.sh_home, name, only_id))
             }
@@ -2601,7 +2623,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("sh-core-dirs-{}", Uuid::new_v4()));
         let sh_home = root.join("home");
         let ws = root.join("ws");
-        let asks = ws.join(".simple-harness").join("asks");
+        let asks = ws.join(".omega").join("asks");
         fs::create_dir_all(&asks).unwrap();
         fs::write(asks.join("closed"), b"1").unwrap();
 

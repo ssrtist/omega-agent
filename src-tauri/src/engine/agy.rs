@@ -82,7 +82,7 @@ impl AgyBackend {
         args
     }
 
-    /// Translate one NDJSON line from `agy -p --output-format stream-json` into Simple Harness events.
+    /// Translate one NDJSON line from `agy -p --output-format stream-json` into Omega Agent events.
     pub fn parse_stream_json_line(line: &str, seq: usize) -> Option<ParsedStreamLine> {
         let trimmed = line.trim();
         if trimmed.is_empty() || !trimmed.starts_with('{') {

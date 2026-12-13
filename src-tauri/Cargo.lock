@@ -2189,6 +2189,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "omega-agent"
+version = "1.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "crc32fast",
+ "flate2",
+ "mime_guess",
+ "regex",
+ "rfd",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "uuid",
+ "webview2-com",
+ "windows",
+ "windows-core",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2862,28 +2884,6 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
-
-[[package]]
-name = "simple-harness"
-version = "1.0.0"
-dependencies = [
- "base64 0.22.1",
- "crc32fast",
- "flate2",
- "mime_guess",
- "regex",
- "rfd",
- "rusqlite",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "uuid",
- "webview2-com",
- "windows",
- "windows-core",
- "windows-sys 0.59.0",
-]
 
 [[package]]
 name = "siphasher"

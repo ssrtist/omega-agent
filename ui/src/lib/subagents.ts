@@ -43,7 +43,7 @@ function redactCredentials(text: string): string {
  * SUB-01 / SUB-04: Derive sub-agent status list purely from conversation events.
  * A failed sub-agent is counted once as `failed` (never as running or cancelled).
  */
-export function deriveSubagents(events: ConvEvent[]): SubagentInfo[] {
+export function deriveSubagents(events: ConvEvent[], sessionRunning = true): SubagentInfo[] {
   const byId = new Map<string, SubagentInfo>();
 
   for (const ev of events) {
@@ -162,7 +162,16 @@ export function deriveSubagents(events: ConvEvent[]): SubagentInfo[] {
     }
   }
 
-  return [...byId.values()];
+  const list = [...byId.values()];
+  if (!sessionRunning) {
+    for (const s of list) {
+      if (s.status === 'running') {
+        s.status = 'stopped';
+        s.latestStep = 'Ended';
+      }
+    }
+  }
+  return list;
 }
 
 /**

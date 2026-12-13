@@ -72,7 +72,7 @@ pub fn mru_touch(sh_home: &Path, ws: &Path) -> Result<WorkspacesFile, String> {
 
 /// Resolve workspace folder per 03 §2.2:
 /// - Explicit arg: absolute → create; relative → resolve under `cwd` & create.
-/// - No arg: MRU `last` (if dir exists) → config `defaultWorkspaceRoot` → `~\SimpleHarness-home\Default`.
+/// - No arg: MRU `last` (if dir exists) → config `defaultWorkspaceRoot` → `~\OmegaAgent-home\Default`.
 pub fn resolve_workspace(
     arg: Option<&str>,
     cwd: &Path,
@@ -118,7 +118,7 @@ pub fn strip_verbatim_prefix(p: PathBuf) -> PathBuf {
 }
 
 pub fn instance_file(ws: &Path) -> PathBuf {
-    ws.join(".simple-harness").join("instance.json")
+    ws.join(".omega").join("instance.json")
 }
 
 pub fn write_instance(ws: &Path, hwnd: isize) -> Result<(), String> {
@@ -159,7 +159,7 @@ pub fn wait_for_restarting_pid() {
     }
 }
 
-/// Check `<ws>\.simple-harness\instance.json`; if another live `harness.exe` owns this workspace,
+/// Check `<ws>\.omega\instance.json`; if another live `omega.exe` owns this workspace,
 /// restore & foreground its window and return `true` (caller should exit).
 pub fn focus_existing(ws: &Path) -> bool {
     let path = instance_file(ws);
@@ -235,7 +235,7 @@ fn is_harness_pid(pid: u32) -> bool {
             return false;
         }
         let image = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
-        image.ends_with("harness.exe")
+        image.ends_with("omega.exe")
     }
 }
 
@@ -270,14 +270,14 @@ pub fn slugify(raw: &str) -> String {
     }
 }
 
-/// Create or reuse `<ws>\<typeId>-<slug>` with hidden marker `.simple-harness-item` (03 §8.1, 04 §2.10).
+/// Create or reuse `<ws>\<typeId>-<slug>` with hidden marker `.omega-item` (03 §8.1, 04 §2.10).
 pub fn ensure_item_folder(
     ws: &Path,
     type_id: &str,
     item_id: &str,
     title: &str,
 ) -> Result<PathBuf, String> {
-    let marker_name = ".simple-harness-item";
+    let marker_name = ".omega-item";
     // Reuse an existing marker-matched folder first
     if let Ok(entries) = fs::read_dir(ws) {
         for entry in entries.flatten() {

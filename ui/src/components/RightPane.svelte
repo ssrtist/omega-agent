@@ -252,8 +252,8 @@
     if (isProgramOrScriptPath(target)) {
       store.modal = {
         id: 'open-program-confirm',
-        title: 'Open outside Simple Harness',
-        body: `"${target}" is a program or script. Opening it outside Simple Harness may run it. Open it anyway?`,
+        title: 'Open outside Omega Agent',
+        body: `"${target}" is a program or script. Opening it outside Omega Agent may run it. Open it anyway?`,
         buttons: [
           { id: 'open', label: 'Open anyway', danger: true },
           { id: 'cancel', label: 'Cancel', defaultFocus: true },
@@ -469,9 +469,9 @@
                 </div>
               {:else if previewData.kind === 'program'}
                 <div class="rp-empty">
-                  <p><strong>{String(previewData.name ?? '')}</strong> is a program and is not run inside Simple Harness.</p>
+                  <p><strong>{String(previewData.name ?? '')}</strong> is a program and is not run inside Omega Agent.</p>
                   <button type="button" class="ah-btn" onclick={() => openOutsideConfirmed(activeArtifact.value)}>
-                    Open outside Simple Harness…
+                    Open outside Omega Agent…
                   </button>
                 </div>
               {:else if previewData.kind === 'image' && previewData.dataUrl}
@@ -731,11 +731,8 @@
 
 <style>
   .right-edge {
-    position: fixed;
-    top: 86px;
-    right: 0;
     width: 22px;
-    bottom: 24px;
+    height: 100%;
     background: var(--bg2);
     border: 0;
     border-left: 1px solid var(--line);
@@ -746,7 +743,7 @@
     justify-content: center;
     gap: 8px;
     cursor: pointer;
-    z-index: 30;
+    flex-shrink: 0;
   }
   .right-edge:hover {
     background: var(--hover);

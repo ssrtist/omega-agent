@@ -35,7 +35,7 @@
   let items = $derived(
     conv ? foldEvents(conv.events, conv.streamingDelta, Boolean(tab.running)) : [],
   );
-  let subagents = $derived(conv ? deriveSubagents(conv.events) : []);
+  let subagents = $derived(conv ? deriveSubagents(conv.events, Boolean(tab.running)) : []);
   let subRunning = $derived(subagents.filter((s) => s.status === 'running').length);
   let subDone = $derived(subagents.filter((s) => s.status === 'done').length);
   let subFailed = $derived(subagents.filter((s) => s.status === 'failed').length);
@@ -537,6 +537,7 @@
     background: var(--panel);
   }
   .ch-left {
+    flex: 1 1 220px;
     min-width: 0;
   }
   .ch-line1 {
@@ -568,6 +569,7 @@
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
+    max-width: 100%;
   }
   .ch-pill {
     padding: 2px 8px;

@@ -1,4 +1,4 @@
-"""Milestone 2 E2E verification over WebView2 CDP against the real harness.exe + agy.exe + PowerShell.
+"""Milestone 2 E2E verification over WebView2 CDP against the real omega.exe + agy.exe + PowerShell.
 
 Verifies:
 - SES-01..06: Antigravity brain session discovery & filtering in LeftPane
@@ -23,9 +23,9 @@ import urllib.request
 from playwright.sync_api import sync_playwright
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "harness.exe"
+HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "omega.exe"
 CDP_PORT = 9572
-TASK_NAME = "SimpleHarnessE2EM2"
+TASK_NAME = "OmegaAgentE2EM2"
 
 
 def is_admin() -> bool:
@@ -74,7 +74,7 @@ def main() -> int:
     wv2_dir = tmp_root / "wv2"
     ws_dir = tmp_root / "m2-project"
     ws_dir.mkdir(parents=True, exist_ok=True)
-    inst_file = ws_dir / ".simple-harness" / "instance.json"
+    inst_file = ws_dir / ".omega" / "instance.json"
 
     browser_args = (
         f"--remote-debugging-port={CDP_PORT} "
@@ -137,7 +137,7 @@ def main() -> int:
                     break
                 time.sleep(0.25)
 
-            assert page is not None, "Could not find Simple Harness main webview page"
+            assert page is not None, "Could not find Omega Agent main webview page"
             page.wait_for_selector(".app", timeout=15000)
             page.wait_for_function("() => !document.querySelector('.splash')", timeout=10000)
 
@@ -201,7 +201,7 @@ def main() -> int:
             print(f"[OK] ENG-01 / TRN-01 / CNV-02 / NEW-07: Real agy -p turn streamed M2OK & completed (model={chosen_model or 'auto'})")
 
             # Check turns folder to capture created conversation_id for cleanup
-            turns_dir = ws_dir / ".simple-harness" / "turns"
+            turns_dir = ws_dir / ".omega" / "turns"
             if turns_dir.is_dir():
                 for jf in turns_dir.glob("*.out.jsonl"):
                     for line in jf.read_text(encoding="utf-8", errors="ignore").splitlines():

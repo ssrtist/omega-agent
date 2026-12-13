@@ -52,7 +52,7 @@ struct AppState {
     core: Arc<Core>,
 }
 
-/// PRD-08 / 03 §12 #17: ensure every Simple Harness process appends the OS SSO flag consistently.
+/// PRD-08 / 03 §12 #17: ensure every Omega Agent process appends the OS SSO flag consistently.
 pub fn enable_os_sso() {
     const FLAG: &str = "--enable-features=msSingleSignOnOSForPrimaryAccountIsShared";
     let cur = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
@@ -96,7 +96,7 @@ pub fn is_allowed_main_url(raw: &str) -> bool {
 }
 
 fn navguard_plugin() -> TauriPlugin<tauri::Wry> {
-    PluginBuilder::new("harness-navguard")
+    PluginBuilder::new("omega-navguard")
         .on_navigation(|webview, url| {
             if webview.label() != "main" {
                 return true;
@@ -128,10 +128,12 @@ fn ensure_main_webview(webview: &Webview) -> Result<(), String> {
 
 #[tauri::command]
 async fn call(
+    webview: Webview,
     state: State<'_, AppState>,
     cmd: String,
     args: Option<Value>,
 ) -> Result<Value, String> {
+    ensure_main_webview(&webview)?;
     let core = state.core.clone();
     let payload = args.unwrap_or_else(|| json!({}));
     tauri::async_runtime::spawn_blocking(move || core.dispatch(&cmd, payload))
@@ -141,18 +143,26 @@ async fn call(
 
 /// Async per 03 §12 #16 (webview-creating commands must be async).
 #[tauri::command]
-async fn embed(app: AppHandle, action: String, args: Option<Value>) -> Result<Value, String> {
+async fn embed(
+    webview: Webview,
+    app: AppHandle,
+    action: String,
+    args: Option<Value>,
+) -> Result<Value, String> {
+    ensure_main_webview(&webview)?;
     embed::handle_embed(&app, &action, &args.unwrap_or_else(|| json!({})))
 }
 
 #[tauri::command]
-async fn webread(_url: String, _timeout: Option<u64>) -> Result<Value, String> {
-    Err("webread will be implemented in Milestone 8".into())
+async fn webread(webview: Webview, _url: String, _timeout: Option<u64>) -> Result<Value, String> {
+    ensure_main_webview(&webview)?;
+    Err("webread is handled via call('work_type_call') connector runtime".into())
 }
 
 #[tauri::command]
 async fn zoom(webview: Webview, factor: f64) -> Result<f64, String> {
-    let clamped = factor.clamp(0.5, 1.75);
+    ensure_main_webview(&webview)?;
+    let clamped = factor.clamp(0.8, 1.75);
     webview
         .set_zoom(clamped)
         .map_err(|e| format!("zoom failed: {e}"))?;
@@ -160,7 +170,8 @@ async fn zoom(webview: Webview, factor: f64) -> Result<f64, String> {
 }
 
 #[tauri::command]
-async fn titlebar(app: AppHandle, theme: String) -> Result<(), String> {
+async fn titlebar(webview: Webview, app: AppHandle, theme: String) -> Result<(), String> {
+    ensure_main_webview(&webview)?;
     let win = app
         .get_webview_window("main")
         .ok_or("main window not found")?;
@@ -177,10 +188,12 @@ async fn titlebar(app: AppHandle, theme: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn pick(
+    webview: Webview,
     mode: String,
     start: Option<String>,
     title: Option<String>,
 ) -> Result<Vec<String>, String> {
+    ensure_main_webview(&webview)?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut dlg = rfd::FileDialog::new();
         if let Some(t) = title.filter(|s| !s.is_empty()) {
@@ -215,11 +228,28 @@ async fn pick(
 }
 
 #[tauri::command]
-async fn setup(action: String, _args: Option<Value>) -> Result<Value, String> {
+async fn setup(
+    webview: Webview,
+    state: State<'_, AppState>,
+    action: String,
+    args: Option<Value>,
+) -> Result<Value, String> {
+    ensure_main_webview(&webview)?;
     if action == "quit" {
         return Err("setup quit is refused in the main window".into());
     }
-    Err(format!("setup action '{action}' will be implemented in Milestone 10"))
+    let core = state.core.clone();
+    let payload = args.unwrap_or_else(|| json!({}));
+    let cmd = match action.as_str() {
+        "doctor" => "doctor_run",
+        "install" => "install_run",
+        "uninstall" => "uninstall_run",
+        "info" => "install_info",
+        other => return Err(format!("unsupported setup action: {other}")),
+    };
+    tauri::async_runtime::spawn_blocking(move || core.dispatch(cmd, payload))
+        .await
+        .map_err(|e| format!("setup join error: {e}"))?
 }
 
 #[tauri::command]
@@ -293,9 +323,26 @@ async fn shell_stop(webview: Webview, run: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn notify(webview: Webview, _args: Value) -> Result<Value, String> {
+async fn notify(
+    webview: Webview,
+    state: State<'_, AppState>,
+    args: Value,
+) -> Result<Value, String> {
     ensure_main_webview(&webview)?;
-    Ok(json!({ "sent": false, "reason": "Milestone 4" }))
+    let sh_home = state.core.sh_home.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("app");
+        let title = args
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Omega Agent");
+        let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
+        let tag = args.get("tag").and_then(|v| v.as_str());
+        let group = args.get("group").and_then(|v| v.as_str());
+        crate::notify::show_toast(&sh_home, key, title, body, tag, group)
+    })
+    .await
+    .map_err(|e| format!("notify join error: {e}"))?
 }
 
 #[cfg(windows)]
@@ -326,7 +373,7 @@ pub fn run(workspace_arg: Option<String>) {
     let ws = match resolve_workspace(workspace_arg.as_deref(), &cwd, &cfg, &home) {
         Ok(p) => p,
         Err(e) => {
-            show_fatal_box("Simple Harness", &format!("Could not open project folder: {e}"));
+            show_fatal_box("Omega Agent", &format!("Could not open project folder: {e}"));
             return;
         }
     };
@@ -377,7 +424,7 @@ pub fn run(workspace_arg: Option<String>) {
             } else {
                 if dbg_s { eprintln!("[startup] creating main window"); }
                 tauri::WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
-                    .title("Simple Harness")
+                    .title("Omega Agent")
                     .inner_size(1600.0, 960.0)
                     .min_inner_size(1000.0, 600.0)
                     .visible(false)
@@ -385,7 +432,7 @@ pub fn run(workspace_arg: Option<String>) {
                     .build()?
             };
 
-            let caption = format!("{} - Simple Harness", workspace_name(&ws_for_setup));
+            let caption = format!("{} - Omega Agent", workspace_name(&ws_for_setup));
             let _ = win.set_title(&caption);
             #[cfg(windows)]
             if let Ok(hwnd) = win.hwnd() {
@@ -451,11 +498,11 @@ pub fn run(workspace_arg: Option<String>) {
             let msg = format!("{e}");
             if msg.contains("8007139F") || msg.to_lowercase().contains("not in the correct state") {
                 show_fatal_box(
-                    "Simple Harness",
-                    "Simple Harness could not start its browser view. Another Simple Harness window from a different version is probably still open. Close every Simple Harness window (check the taskbar), then start it again.",
+                    "Omega Agent",
+                    "Omega Agent could not start its browser view. Another Omega Agent window from a different version is probably still open. Close every Omega Agent window (check the taskbar), then start it again.",
                 );
             } else {
-                show_fatal_box("Simple Harness", &format!("Startup error: {msg}"));
+                show_fatal_box("Omega Agent", &format!("Startup error: {msg}"));
             }
         }
     }

@@ -208,9 +208,9 @@ class AppStore {
   engineName = $state('Antigravity CLI');
   engineVersion = $state<string | null>(null);
   engineOk = $state(true);
-  shHome = $state('~\\.simple-harness');
+  shHome = $state('~\\.omega');
   workspace = $state('');
-  workspaceName = $state('Simple Harness');
+  workspaceName = $state('Omega Agent');
   defaultCwd = $state('');
   maxConcurrent = $state(4);
   recentWorkspaces = $state<RecentWorkspace[]>([]);
@@ -475,9 +475,9 @@ class AppStore {
 
       this.version = String(cfg.version ?? '1.0.0');
       this.engineName = String(cfg.engineName ?? 'Antigravity CLI');
-      this.shHome = String(cfg.shHome ?? '~\\.simple-harness');
+      this.shHome = String(cfg.shHome ?? '~\\.omega');
       this.workspace = String(cfg.workspace ?? '');
-      this.workspaceName = String(cfg.workspaceName ?? 'Simple Harness');
+      this.workspaceName = String(cfg.workspaceName ?? 'Omega Agent');
       this.defaultCwd = String(cfg.defaultCwd ?? this.workspace);
       this.maxConcurrent = Number(cfg.maxConcurrent ?? 4);
       this.updateUrl = String(cfg.updateUrl ?? '');
@@ -1809,7 +1809,7 @@ class AppStore {
   confirmExternalLink(url: string): void {
     this.modal = {
       id: 'open-external-link',
-      title: 'Open this link outside Simple Harness?',
+      title: 'Open this link outside Omega Agent?',
       body: url,
       buttons: [
         { id: 'open', label: 'Open in browser', primary: true },
@@ -3122,7 +3122,7 @@ class AppStore {
 
   async exportProfileToClipboardOrFile(): Promise<void> {
     const prof = await call<Record<string, unknown>>('profile_export', {
-      name: 'Simple Harness Profile',
+      name: 'Omega Agent Profile',
     }).catch(() => null);
     if (!prof) return;
     const text = JSON.stringify(prof, null, 2);
@@ -3314,8 +3314,8 @@ class AppStore {
       case 'help.about':
         this.modal = {
           id: 'about',
-          title: 'About Simple Harness',
-          body: `Simple Harness v${this.version}\nBackend: ${this.backendLabel}\nEngine: ${this.engineName}${this.engineVersion ? ` ${this.engineVersion}` : ''}\nHome: ${this.shHome}\nWorkspace: ${this.workspace}`,
+          title: 'About Omega Agent',
+          body: `Omega Agent - Unified AI Session Manager (omega) v${this.version}\nBackend: ${this.backendLabel}\nEngine: ${this.engineName}${this.engineVersion ? ` ${this.engineVersion}` : ''}\nHome: ${this.shHome}\nWorkspace: ${this.workspace}`,
           buttons: [{ id: 'ok', label: 'Close', primary: true, defaultFocus: true }],
           onResult: () => {
             this.modal = null;

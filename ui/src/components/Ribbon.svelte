@@ -60,7 +60,7 @@
   <div class="qat">
     <div class="qat-brand">
       <BrandMark size={18} />
-      <span class="qat-title">Simple Harness</span>
+      <span class="qat-title">Omega Agent</span>
     </div>
     <div class="qat-btns">
       <button
@@ -597,7 +597,7 @@
               <span>About</span>
             </button>
             <div class="about-blk">
-              <div class="about-name">Simple Harness v{store.version}</div>
+              <div class="about-name">Omega Agent v{store.version}</div>
               <div>{store.backendLabel} · {store.engineName}</div>
               <div class="about-home">{store.shHome}</div>
             </div>

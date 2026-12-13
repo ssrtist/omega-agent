@@ -163,6 +163,7 @@
     </nav>
 
     <div class="set-main">
+      <div class="set-inner">
       {#if search.trim()}
         <h2>Search results</h2>
         {#if searchResults.length === 0}
@@ -215,7 +216,7 @@
           <legend>Notifications</legend>
           <label class="s-chk">
             <input type="checkbox" bind:checked={store.notifyWorkToasts} />
-            <span>New work items (Windows toasts when Simple Harness is not in front)</span>
+            <span>New work items (Windows toasts when Omega Agent is not in front)</span>
           </label>
         </fieldset>
         <fieldset class="s-grp">
@@ -349,7 +350,7 @@
         <h2>Agents &amp; automation</h2>
         <p class="dim">Ask questions, relays, custom agents and workspace automations.</p>
         <fieldset class="s-grp">
-          <legend>Questions (harness-ask)</legend>
+          <legend>Questions (omega-ask)</legend>
           <div class="s-row">
             <span>Wait for an answer (minutes)</span>
             <input
@@ -497,7 +498,7 @@
           </div>
           <div class="dim">
             Engine: <strong>{store.engineName} {store.engineVersion}</strong> ·
-            Quota: <strong>{store.quotaSummary ?? 'Not fetched yet'}</strong>
+            <strong>{store.quotaSummary ?? 'Quota: not fetched yet'}</strong>
           </div>
           {#if store.quotaEntries.length > 0}
             <div class="acc-buckets">
@@ -704,11 +705,12 @@
               class="s-btn"
               onclick={() => call('reveal', { path: store.shHome }).catch(() => {})}
             >
-              Reveal Simple Harness home
+              Reveal Omega Agent home
             </button>
           </div>
         </fieldset>
       {/if}
+      </div>
     </div>
   </div>
 </div>
@@ -783,6 +785,8 @@
     flex: 1;
     overflow: auto;
     padding: 16px 20px;
+  }
+  .set-inner {
     max-width: 860px;
     display: flex;
     flex-direction: column;

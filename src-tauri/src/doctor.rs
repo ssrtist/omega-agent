@@ -338,7 +338,7 @@ pub fn check_for_updates(update_url: &str, current_version: &str) -> Value {
         "-H",
         "Accept: application/vnd.github+json",
         "-H",
-        "User-Agent: simple-harness",
+        "User-Agent: omega",
         &fetch_url,
     ]);
     #[cfg(windows)]
@@ -380,7 +380,7 @@ pub fn parse_update_releases(releases: &[Value], current_version: &str) -> Value
     };
     let cur_nums = parse_semver_nums(current_version);
     let newer = best_nums > cur_nums;
-    let asset_name = format!("SimpleHarness-v{latest}-win-x64.zip");
+    let asset_name = format!("OmegaAgent-v{latest}-win-x64.zip");
     let asset_url = rel
         .get("assets")
         .and_then(|v| v.as_array())
@@ -452,8 +452,8 @@ mod tests {
             "tag_name": "v1.2.0",
             "draft": false,
             "prerelease": false,
-            "body": format!("| `SimpleHarness-v1.2.0-win-x64.zip` | 8 MB | `{sha}` |"),
-            "assets": [{ "name": "SimpleHarness-v1.2.0-win-x64.zip", "browser_download_url": "https://example.test/v1.2.0.zip" }]
+            "body": format!("| `OmegaAgent-v1.2.0-win-x64.zip` | 8 MB | `{sha}` |"),
+            "assets": [{ "name": "OmegaAgent-v1.2.0-win-x64.zip", "browser_download_url": "https://example.test/v1.2.0.zip" }]
         })];
         let r1 = parse_update_releases(&rel_with_sha, "1.0.0");
         assert_eq!(r1["newer"], true);
@@ -466,7 +466,7 @@ mod tests {
             "draft": false,
             "prerelease": false,
             "body": "No hash here",
-            "assets": [{ "name": "SimpleHarness-v1.2.0-win-x64.zip", "browser_download_url": "https://example.test/v1.2.0.zip" }]
+            "assets": [{ "name": "OmegaAgent-v1.2.0-win-x64.zip", "browser_download_url": "https://example.test/v1.2.0.zip" }]
         })];
         let r2 = parse_update_releases(&rel_no_sha, "1.0.0");
         assert_eq!(r2["newer"], true);

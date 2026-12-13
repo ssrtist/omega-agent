@@ -130,7 +130,7 @@
     </button>
     <button type="button" class="fm-row" role="menuitem" onclick={() => run('help.about')}>
       <Icon name="info" size={16} />
-      <span class="fm-lbl">About Simple Harness</span>
+      <span class="fm-lbl">About Omega Agent</span>
     </button>
 
     <div class="fm-sep" role="separator"></div>

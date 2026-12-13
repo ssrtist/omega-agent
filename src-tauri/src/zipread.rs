@@ -1,5 +1,5 @@
 //! Pure-Rust streaming ZIP reader & writer (STORE method 0, CRC32 + size verified, offset-relative
-//! for self-extracting `harness-setup.exe`, `03 §9.5`, `PKG-01..04`).
+//! for self-extracting `omega-setup.exe`, `03 §9.5`, `PKG-01..04`).
 
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -140,7 +140,7 @@ fn rd_u32(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
 }
 
-/// Read all entries from a ZIP archive starting at `base_offset` within `path` (supports appended ZIP in `harness-setup.exe`).
+/// Read all entries from a ZIP archive starting at `base_offset` within `path` (supports appended ZIP in `omega-setup.exe`).
 pub fn read_zip_entries_at(
     path: &Path,
     base_offset: u64,
@@ -287,12 +287,12 @@ mod tests {
 
         let zip_path = dir.join("test.zip");
         let entries = vec![
-            ("SimpleHarness/hello.txt".into(), b"Hello Antigravity!".to_vec()),
-            ("SimpleHarness/sub/data.json".into(), b"{\"ok\":true}".to_vec()),
+            ("OmegaAgent/hello.txt".into(), b"Hello Antigravity!".to_vec()),
+            ("OmegaAgent/sub/data.json".into(), b"{\"ok\":true}".to_vec()),
         ];
         write_store_zip(&zip_path, &entries).unwrap();
 
-        // Append after a fake stub prefix to test offset-relative reading (harness-setup.exe)
+        // Append after a fake stub prefix to test offset-relative reading (omega-setup.exe)
         let sfx_path = dir.join("fake-setup.exe");
         let mut sfx = b"FAKE-STUB-PREFIX-BYTES".to_vec();
         let stub_len = sfx.len() as u64;
@@ -304,7 +304,7 @@ mod tests {
         let out_dir = dir.join("out");
         let files = extract_zip_at(&sfx_path, stub_len, Some(pay_len), &out_dir).unwrap();
         assert_eq!(files.len(), 2);
-        assert_eq!(fs::read_to_string(out_dir.join("SimpleHarness/hello.txt")).unwrap(), "Hello Antigravity!");
+        assert_eq!(fs::read_to_string(out_dir.join("OmegaAgent/hello.txt")).unwrap(), "Hello Antigravity!");
 
         assert!(validate_zip_entry_name("../evil.txt").is_err());
         assert!(validate_zip_entry_name("C:/abs.txt").is_err());

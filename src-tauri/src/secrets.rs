@@ -1,4 +1,4 @@
-//! Windows Credential Manager secret storage (`SimpleHarness:<typeId>:<name>`),
+//! Windows Credential Manager secret storage (`OmegaAgent:<typeId>:<name>`, with transparent legacy `SimpleHarness:` fallback),
 //! SHA-256 fingerprints, secret leak redaction & 10 s Undo delete staging (`04 §8.2`, `ACC-08`, `ACC-09`, `CT-19`, `CT-20`, `CT-33`).
 
 use base64::engine::general_purpose::STANDARD as B64;
@@ -13,7 +13,7 @@ use windows_sys::Win32::Security::Credentials::{
 };
 
 const MAX_SECRET_BYTES: usize = 2560;
-const CRED_USER: &str = "SimpleHarness";
+const CRED_USER: &str = "OmegaAgent";
 
 /// Pure-Rust SHA-256 (FIPS 180-4) — zero external crypto crate needed.
 pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
@@ -115,6 +115,10 @@ pub fn secret_fingerprint(val: &str) -> String {
 }
 
 pub fn cred_target(type_id: &str, name: &str) -> String {
+    format!("OmegaAgent:{type_id}:{name}")
+}
+
+fn legacy_cred_target(type_id: &str, name: &str) -> String {
     format!("SimpleHarness:{type_id}:{name}")
 }
 
@@ -202,17 +206,28 @@ pub fn write_secret(type_id: &str, name: &str, raw_value: &str) -> Result<String
     Ok(secret_fingerprint(trimmed))
 }
 
-/// Read a secret from Windows Credential Manager (`CredReadW` only, never `cmdkey`).
+/// Read a secret from Windows Credential Manager (`CredReadW` only, never `cmdkey`),
+/// transparently falling back to legacy `SimpleHarness:` entries and migrating them.
 pub fn read_secret(type_id: &str, name: &str) -> Option<String> {
-    let target = cred_target(type_id, name);
+    if let Some(val) = read_secret_target(&cred_target(type_id, name)) {
+        return Some(val);
+    }
+    if let Some(legacy_val) = read_secret_target(&legacy_cred_target(type_id, name)) {
+        let _ = write_secret(type_id, name, &legacy_val);
+        return Some(legacy_val);
+    }
+    None
+}
+
+fn read_secret_target(target: &str) -> Option<String> {
     if use_memory_store() {
         let map = MEM_SECRETS.get_or_init(|| Mutex::new(HashMap::new()));
-        return map.lock().ok().and_then(|g| g.get(&target).cloned());
+        return map.lock().ok().and_then(|g| g.get(target).cloned());
     }
 
     #[cfg(windows)]
     unsafe {
-        let target_w = to_wide(&target);
+        let target_w = to_wide(target);
         let mut pcred: *mut CREDENTIALW = std::ptr::null_mut();
         if CredReadW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0, &mut pcred) == 0 || pcred.is_null() {
             return None;
@@ -247,20 +262,21 @@ pub fn read_secret(type_id: &str, name: &str) -> Option<String> {
     }
 }
 
-/// Delete a secret from Windows Credential Manager (`04 §8.2`).
+/// Delete a secret from Windows Credential Manager (`04 §8.2`), including any legacy target.
 pub fn delete_secret(type_id: &str, name: &str) {
-    let target = cred_target(type_id, name);
-    if use_memory_store() {
-        if let Some(m) = MEM_SECRETS.get() {
-            let _ = m.lock().map(|mut g| g.remove(&target));
+    for target in [cred_target(type_id, name), legacy_cred_target(type_id, name)] {
+        if use_memory_store() {
+            if let Some(m) = MEM_SECRETS.get() {
+                let _ = m.lock().map(|mut g| g.remove(&target));
+            }
+            continue;
         }
-        return;
-    }
 
-    #[cfg(windows)]
-    unsafe {
-        let target_w = to_wide(&target);
-        let _ = CredDeleteW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0);
+        #[cfg(windows)]
+        unsafe {
+            let target_w = to_wide(&target);
+            let _ = CredDeleteW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0);
+        }
     }
 }
 
@@ -455,7 +471,7 @@ mod tests {
         assert_eq!(clean, "raw=*** b64=***");
 
         // Raw UTF-8 credential round-trip with UserName preservation
-        let raw_target = format!("SimpleHarness:raw-test-{}", std::process::id());
+        let raw_target = format!("OmegaAgent:raw-test-{}", std::process::id());
         let raw_json = br#"{"auth_method":"oauth-personal","id_token_email":"test@example.com","token":"secret"}"#;
         write_raw_cred(&raw_target, "antigravity", raw_json).unwrap();
         let read_back = read_raw_cred(&raw_target).expect("raw cred present");

@@ -1,8 +1,8 @@
 """Milestone 10 E2E verification:
 1. Headless CLI `--doctor --out`, `backup --out`, sandboxed `--install --dest` -> `--uninstall --dest`
-2. Real packaging build via `package/build-package.ps1 -DebugBuild` producing `SimpleHarness-v<ver>-win-x64.zip`,
-   `SimpleHarness-Setup-v<ver>.exe`, and `SHA256SUMS.txt` (verifying ZIP contents & SHA-256)
-3. Live WebView2 CDP test against `harness.exe --setup`: verifies 7-step Setup Wizard, Doctor UI (green agy.exe +
+2. Real packaging build via `package/build-package.ps1 -DebugBuild` producing `OmegaAgent-v<ver>-win-x64.zip`,
+   `OmegaAgent-Setup-v<ver>.exe`, and `SHA256SUMS.txt` (verifying ZIP contents & SHA-256)
+3. Live WebView2 CDP test against `omega.exe --setup`: verifies 7-step Setup Wizard, Doctor UI (green agy.exe +
    WebView2 + ACP checks), Check for updates ("Updates are not configured"), and Backup state (WC-08 default unchecked)
 """
 
@@ -20,9 +20,9 @@ import zipfile
 from playwright.sync_api import sync_playwright
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "harness.exe"
+HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "omega.exe"
 CDP_PORT = 9580
-TASK_NAME = "SimpleHarnessE2EM10"
+TASK_NAME = "OmegaAgentE2EM10"
 
 
 def is_admin() -> bool:
@@ -74,7 +74,7 @@ def main() -> int:
     sh_home.mkdir(parents=True, exist_ok=True)
     ws_dir.mkdir(parents=True, exist_ok=True)
     sb_dir.mkdir(parents=True, exist_ok=True)
-    inst_file = ws_dir / ".simple-harness" / "instance.json"
+    inst_file = ws_dir / ".omega" / "instance.json"
 
     # 1. Headless CLI: --doctor --out
     doc_out = tmp_root / "doctor.json"
@@ -88,7 +88,7 @@ def main() -> int:
     assert ids.get("webview2") == "ok" and ids.get("agy") == "ok", f"Core checks failed: {ids}"
 
     # 2. Headless CLI: sandboxed --install -> --uninstall
-    dest_dir = sb_dir / "Programs" / "SimpleHarness"
+    dest_dir = sb_dir / "Programs" / "OmegaAgent"
     env_sb = env_cli.copy()
     env_sb["SH_INSTALL_SANDBOX"] = str(sb_dir)
     inst_out = tmp_root / "install.json"
@@ -97,7 +97,7 @@ def main() -> int:
         env=env_sb,
     )
     assert r_inst.returncode == 0, f"--install failed: {inst_out.read_text(encoding='utf-8') if inst_out.exists() else ''}"
-    assert (dest_dir / "harness.exe").is_file()
+    assert (dest_dir / "omega.exe").is_file()
     assert (dest_dir / "INSTALLER.files").is_file()
 
     un_out = tmp_root / "uninstall.json"
@@ -106,7 +106,7 @@ def main() -> int:
         env=env_sb,
     )
     assert r_un.returncode == 0, f"--uninstall failed: {un_out.read_text(encoding='utf-8') if un_out.exists() else ''}"
-    assert not (dest_dir / "harness.exe").exists()
+    assert not (dest_dir / "omega.exe").exists()
 
     # 3. Real packaging build (`package/build-package.ps1 -DebugBuild`)
     pkg_script = REPO_ROOT / "package" / "build-package.ps1"
@@ -115,17 +115,17 @@ def main() -> int:
         check=True,
     )
     dist_dir = REPO_ROOT / "dist"
-    zips = list(dist_dir.glob("SimpleHarness-v*-win-x64.zip"))
-    exes = list(dist_dir.glob("SimpleHarness-Setup-v*.exe"))
+    zips = list(dist_dir.glob("OmegaAgent-v*-win-x64.zip"))
+    exes = list(dist_dir.glob("OmegaAgent-Setup-v*.exe"))
     assert len(zips) >= 1 and len(exes) >= 1, "Expected packaged ZIP and Setup EXE in dist/"
     assert (dist_dir / "SHA256SUMS.txt").is_file()
     with zipfile.ZipFile(zips[0], "r") as zf:
         names = set(zf.namelist())
-        assert "SimpleHarness/harness.exe" in names
-        assert "SimpleHarness/harness-ask.exe" in names
-        assert "SimpleHarness/INSTALLER" in names
-        assert "SimpleHarness/INSTALL.txt" in names
-        assert "Setup Simple Harness.cmd" in names
+        assert "OmegaAgent/omega.exe" in names
+        assert "OmegaAgent/omega-ask.exe" in names
+        assert "OmegaAgent/INSTALLER" in names
+        assert "OmegaAgent/INSTALL.txt" in names
+        assert "Setup Omega Agent.cmd" in names
 
     # 4. Live WebView2 CDP test: Setup Wizard (`--setup`) + Doctor UI + Updates + Backup
     browser_args = (
@@ -185,7 +185,7 @@ def main() -> int:
             page.wait_for_selector(".splash", state="detached", timeout=15000)
 
             # Setup Wizard opened directly via `--setup`
-            page.wait_for_selector('.sw-box >> text=Welcome to Simple Harness', timeout=8000)
+            page.wait_for_selector('.sw-box >> text=Welcome to Omega Agent', timeout=8000)
             page.locator('.sw-foot button', has_text="Next").click()
             page.wait_for_selector('.sw-box >> text=Install location', timeout=5000)
             page.locator('.sw-foot button', has_text="Next").click()

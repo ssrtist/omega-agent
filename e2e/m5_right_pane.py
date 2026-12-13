@@ -1,4 +1,4 @@
-"""Milestone 5 E2E verification over WebView2 CDP against real harness.exe.
+"""Milestone 5 E2E verification over WebView2 CDP against real omega.exe.
 
 Verifies:
 - RPN-01..02: Right pane Artifacts / Steps / Help tabs + collapse/expand (Ctrl+Alt+B)
@@ -20,9 +20,9 @@ import urllib.request
 from playwright.sync_api import sync_playwright
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "harness.exe"
+HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "omega.exe"
 CDP_PORT = 9575
-TASK_NAME = "SimpleHarnessE2EM5"
+TASK_NAME = "OmegaAgentE2EM5"
 
 
 def is_admin() -> bool:
@@ -72,8 +72,8 @@ def main() -> int:
     ws_dir = tmp_root / "m5-project"
     ws_dir.mkdir(parents=True, exist_ok=True)
     (ws_dir / "metrics.csv").write_text("metric,value\nlatency,12\nerrors,0\n", encoding="utf-8")
-    (ws_dir / "notes.md").write_text("# Demo Note\nHello from **Simple Harness**.\n", encoding="utf-8")
-    inst_file = ws_dir / ".simple-harness" / "instance.json"
+    (ws_dir / "notes.md").write_text("# Demo Note\nHello from **Omega Agent**.\n", encoding="utf-8")
+    inst_file = ws_dir / ".omega" / "instance.json"
 
     browser_args = (
         f"--remote-debugging-port={CDP_PORT} "
@@ -135,7 +135,7 @@ def main() -> int:
                     break
                 time.sleep(0.25)
 
-            assert page is not None, "Could not find Simple Harness main webview page"
+            assert page is not None, "Could not find Omega Agent main webview page"
             page.wait_for_selector(".app", timeout=15000)
             page.wait_for_function("() => !document.querySelector('.splash')", timeout=10000)
 

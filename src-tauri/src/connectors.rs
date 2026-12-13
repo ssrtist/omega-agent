@@ -194,7 +194,7 @@ fn default_cache_mb() -> u32 {
 pub fn validate_def(def: &WorkTypeDef) -> Result<(), String> {
     if def.schema_version > CURRENT_SCHEMA_VERSION {
         return Err(format!(
-            "This connector was made for a newer Simple Harness (schema {}).",
+            "This connector was made for a newer Omega Agent (schema {}).",
             def.schema_version
         ));
     }
@@ -1069,7 +1069,7 @@ impl ConnectorRuntime {
                     "needsReview": !trusted,
                     "schemaTooNew": schema_too_new,
                     "schemaWarning": if schema_too_new {
-                        Some(format!("This connector was made for a newer Simple Harness (schema {})…", d.schema_version))
+                        Some(format!("This connector was made for a newer Omega Agent (schema {})…", d.schema_version))
                     } else { None },
                     "secrets": sec_status,
                     "def": d
@@ -1220,7 +1220,7 @@ impl ConnectorRuntime {
             return make_err(
                 "unsupported",
                 &format!(
-                    "This connector was made for a newer Simple Harness (schema {})…",
+                    "This connector was made for a newer Omega Agent (schema {})…",
                     def.schema_version
                 ),
                 false,
@@ -1231,7 +1231,7 @@ impl ConnectorRuntime {
         if is_process_elevated() {
             return make_err(
                 "not_approved",
-                "Connectors do not run while Simple Harness runs as administrator.",
+                "Connectors do not run while Omega Agent runs as administrator.",
                 false,
                 None,
             );
@@ -1962,7 +1962,7 @@ fn spawn_with_job_and_budget(
         return Err((
             "timeout",
             format!(
-                "timed out after {} s (ended by Simple Harness)",
+                "timed out after {} s (ended by Omega Agent)",
                 budget.as_secs()
             ),
         ));

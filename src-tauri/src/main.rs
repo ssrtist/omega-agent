@@ -1,11 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use harness_lib::backup::{state_backup, state_restore};
-use harness_lib::config::{load_config_at, sh_home};
-use harness_lib::doctor::run_doctor;
-use harness_lib::engine::agy::AgyBackend;
-use harness_lib::engine::EngineBackend;
-use harness_lib::installer::{
+use omega_lib::backup::{state_backup, state_restore};
+use omega_lib::config::{load_config_at, sh_home};
+use omega_lib::doctor::run_doctor;
+use omega_lib::engine::agy::AgyBackend;
+use omega_lib::engine::EngineBackend;
+use omega_lib::installer::{
     default_install_dest, run_install, run_uninstall, InstallOptions, UninstallOptions,
 };
 use serde_json::{json, Value};
@@ -46,7 +46,7 @@ fn main() {
         match first {
             "--version" => {
                 attach_parent_console();
-                println!("Simple Harness {}", env!("CARGO_PKG_VERSION"));
+                println!("Omega Agent {}", env!("CARGO_PKG_VERSION"));
                 return;
             }
             "--doctor" => {
@@ -63,6 +63,8 @@ fn main() {
             }
             "--install" => {
                 attach_parent_console();
+                let quiet = has_flag(&args, "--quiet");
+                let close_running = has_flag(&args, "--close-running");
                 let src_dir = std::env::current_exe()
                     .ok()
                     .and_then(|p| p.parent().map(|d| d.to_path_buf()))
@@ -70,6 +72,21 @@ fn main() {
                 let dest_dir = flag_value(&args, "--dest")
                     .map(PathBuf::from)
                     .unwrap_or_else(default_install_dest);
+                if close_running {
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        let self_pid = std::process::id();
+                        let exe_name = std::env::current_exe()
+                            .ok()
+                            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+                            .unwrap_or_else(|| "omega.exe".to_string());
+                        let _ = std::process::Command::new("taskkill")
+                            .args(["/F", "/FI", &format!("PID ne {self_pid}"), "/IM", &exe_name])
+                            .creation_flags(0x0800_0000)
+                            .output();
+                    }
+                }
                 let opts = InstallOptions {
                     src_dir,
                     dest_dir,
@@ -87,7 +104,10 @@ fn main() {
                     let eng = backend.resolve(agy_cfg);
                     res["doctor"] = run_doctor(&eng, None, false);
                 }
-                write_out_json(flag_value(&args, "--out"), &res);
+                let out_path = flag_value(&args, "--out");
+                if out_path.is_some() || !quiet {
+                    write_out_json(out_path, &res);
+                }
                 std::process::exit(if ok { 0 } else { 1 });
             }
             "--uninstall" => {
@@ -132,7 +152,7 @@ fn main() {
             "restore" => {
                 attach_parent_console();
                 let Some(arc) = args.iter().skip(1).find(|a| !a.starts_with("--")) else {
-                    eprintln!("Usage: harness.exe restore <archive.zip> [--out FILE]");
+                    eprintln!("Usage: omega.exe restore <archive.zip> [--out FILE]");
                     std::process::exit(2);
                 };
                 let home = sh_home();
@@ -157,5 +177,5 @@ fn main() {
 
     // First non-flag argument is the project folder (03 §2.3)
     let workspace_arg = args.into_iter().find(|a| !a.starts_with("--"));
-    harness_lib::run(workspace_arg);
+    omega_lib::run(workspace_arg);
 }

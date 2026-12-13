@@ -97,5 +97,12 @@ export function filterRestorableTabs(tabs: WorkspaceTab[]): WorkspaceTab[] {
       }
       return t.kind === 'session';
     })
-    .map((t) => (t.kind === 'terminal' ? { ...t, ptyId: undefined } : t));
+    .map((t) => ({
+      ...t,
+      running: false,
+      waitingSubAgents: 0,
+      questionPending: false,
+      warmAcp: false,
+      ...(t.kind === 'terminal' ? { ptyId: undefined } : {}),
+    }));
 }

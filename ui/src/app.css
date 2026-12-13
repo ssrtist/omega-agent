@@ -1,4 +1,4 @@
-/* Simple Harness design tokens (02 §4)
+/* Omega Agent design tokens (02 §4)
  * Rule: every colour lives inside the theme blocks below; components use var(--token) only.
  */
 

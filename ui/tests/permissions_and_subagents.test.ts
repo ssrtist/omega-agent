@@ -53,10 +53,10 @@ test('PRM-12 / ASK-04..06: parseReadOnlyFallbackQuestion, destructive guard, typ
 });
 
 test('ASK-09: commandStartsWithHarnessAsk ignores quoted text and matches command position', () => {
-  assert.equal(commandStartsWithHarnessAsk('harness-ask "Proceed?" Yes No'), true);
-  assert.equal(commandStartsWithHarnessAsk('git status; harness-ask.exe --inbox'), true);
-  assert.equal(commandStartsWithHarnessAsk('echo "harness-ask is a tool"'), false);
-  assert.equal(commandStartsWithHarnessAsk("Write-Output 'harness-ask test'"), false);
+  assert.equal(commandStartsWithHarnessAsk('omega-ask "Proceed?" Yes No'), true);
+  assert.equal(commandStartsWithHarnessAsk('git status; omega-ask.exe --inbox'), true);
+  assert.equal(commandStartsWithHarnessAsk('echo "omega-ask is a tool"'), false);
+  assert.equal(commandStartsWithHarnessAsk("Write-Output 'omega-ask test'"), false);
 });
 
 test('SUB-01 / SUB-04: deriveSubagents tracks failed once, redacts credentials, and builds Resume prompt', () => {

@@ -52,7 +52,7 @@ fn default_policy() -> String {
 }
 
 pub fn automations_path(workspace: &Path) -> PathBuf {
-    workspace.join(".simple-harness").join("automations.json")
+    workspace.join(".omega").join("automations.json")
 }
 
 pub fn list_automations(workspace: &Path) -> Vec<AutomationDef> {
@@ -142,7 +142,7 @@ mod tests {
     fn aut_01_to_11_crud_pause_resume_and_history() {
         let ws = std::env::temp_dir().join(format!("sh-auto-{}", now_epoch_ms()));
         let _ = fs::remove_dir_all(&ws);
-        fs::create_dir_all(ws.join(".simple-harness")).unwrap();
+        fs::create_dir_all(ws.join(".omega")).unwrap();
 
         let a = AutomationDef {
             id: String::new(),

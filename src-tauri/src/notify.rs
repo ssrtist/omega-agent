@@ -13,7 +13,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-pub const AUMID: &str = "SimpleHarness.App";
+pub const AUMID: &str = "OmegaAgent.App";
 static AUMID_INIT: Once = Once::new();
 static EMBEDDED_ICON: &[u8] = include_bytes!("../icons/128x128.png");
 
@@ -47,7 +47,7 @@ pub fn build_toast_xml(key: &str, title: &str, body: &str) -> String {
     )
 }
 
-/// Register `HKCU\Software\Classes\AppUserModelId\SimpleHarness.App` once per process (`03 §10.3`).
+/// Register `HKCU\Software\Classes\AppUserModelId\OmegaAgent.App` once per process (`03 §10.3`).
 pub fn ensure_aumid_registered(sh_home: &Path) {
     AUMID_INIT.call_once(|| {
         let _ = fs::create_dir_all(sh_home);
@@ -59,7 +59,7 @@ pub fn ensure_aumid_registered(sh_home: &Path) {
         {
             let key = format!(r"HKCU\Software\Classes\AppUserModelId\{AUMID}");
             let mut c1 = Command::new("reg.exe");
-            c1.args(["add", &key, "/v", "DisplayName", "/t", "REG_SZ", "/d", "Simple Harness", "/f"])
+            c1.args(["add", &key, "/v", "DisplayName", "/t", "REG_SZ", "/d", "Omega Agent", "/f"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())

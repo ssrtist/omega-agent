@@ -2,7 +2,7 @@ use crate::config::agy_home;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -115,7 +115,7 @@ fn file_ctime_ms(p: &Path) -> u64 {
 /// Peek the first 256 KB of `transcript.jsonl` to find the first user prompt line for labeling (SES-10).
 fn peek_first_label(transcript: &Path) -> Option<String> {
     let mut f = File::open(transcript).ok()?;
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; 256 * 1024];
     let n = f.read(&mut buf).ok()?;
     buf.truncate(n);
     let text = String::from_utf8_lossy(&buf);
@@ -250,7 +250,7 @@ pub fn list_sessions(
                 running: is_running,
                 queued: q_cnt,
                 source: if hosted { "harness".into() } else { "cli".into() },
-                client: if hosted { "simple-harness".into() } else { "agy".into() },
+                client: if hosted { "omega".into() } else { "agy".into() },
             });
         }
     }
@@ -296,7 +296,7 @@ pub fn list_sessions(
                 running: is_running,
                 queued: queued_counts.get(id).copied().unwrap_or(0),
                 source: "harness".into(),
-                client: "simple-harness".into(),
+                client: "omega".into(),
             });
         }
     }
@@ -313,8 +313,45 @@ pub fn list_sessions(
     })
 }
 
-/// Convert a single Antigravity `transcript.jsonl` line into normalized Simple Harness UI events.
+/// Clean internal `<SYSTEM_MESSAGE>...</SYSTEM_MESSAGE>` XML into a concise human-readable notice.
+pub fn format_system_message(raw: &str) -> String {
+    let mut s = raw.trim();
+    if let Some(start) = s.find("<SYSTEM_MESSAGE>") {
+        let after = &s[start + "<SYSTEM_MESSAGE>".len()..];
+        s = after
+            .find("</SYSTEM_MESSAGE>")
+            .map(|end| after[..end].trim())
+            .unwrap_or_else(|| after.trim());
+    }
+    if let Some(cidx) = s.find("content=") {
+        let extracted = s[cidx + "content=".len()..].trim();
+        if !extracted.is_empty() {
+            return trim_str(&format!("System: {}", extracted.lines().next().unwrap_or(extracted).trim()));
+        }
+    }
+    let first = s
+        .lines()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    if first.is_empty() {
+        String::new()
+    } else {
+        trim_str(&format!("System: {first}"))
+    }
+}
+
+/// Convert a single Antigravity `transcript.jsonl` line into normalized UI events.
 pub fn normalize_transcript_line(line: &str, line_idx: usize) -> Vec<Value> {
+    let mut pending = VecDeque::new();
+    normalize_transcript_line_with_pending(line, line_idx, &mut pending)
+}
+
+fn normalize_transcript_line_with_pending(
+    line: &str,
+    line_idx: usize,
+    pending_tools: &mut VecDeque<(String, String)>,
+) -> Vec<Value> {
     let Ok(v) = serde_json::from_str::<Value>(line) else {
         return Vec::new();
     };
@@ -345,8 +382,8 @@ pub fn normalize_transcript_line(line: &str, line_idx: usize) -> Vec<Value> {
         }
         "PLANNER_RESPONSE" => {
             let model = v.get("model").and_then(|m| m.as_str()).unwrap_or("");
-            let content = trim_str(v.get("content").and_then(|c| c.as_str()).unwrap_or(""));
-            let thinking = trim_str(v.get("thinking").and_then(|c| c.as_str()).unwrap_or(""));
+            let content = trim_str(v.get("content").and_then(|c| c.as_str()).unwrap_or("").trim());
+            let thinking = trim_str(v.get("thinking").and_then(|c| c.as_str()).unwrap_or("").trim());
             let tool_calls = v.get("tool_calls").and_then(|t| t.as_array());
 
             if let Some(calls) = tool_calls {
@@ -364,6 +401,7 @@ pub fn normalize_transcript_line(line: &str, line_idx: usize) -> Vec<Value> {
                         .and_then(|s| s.as_str())
                         .map(|s| s.to_string())
                         .unwrap_or_else(|| format!("tc-{step_idx}-{ti}"));
+                    pending_tools.push_back((call_id.clone(), tname.to_string()));
                     out.push(json!({
                         "id": format!("tr-{step_idx}-tool-{ti}"),
                         "type": "tool.execution_start",
@@ -377,7 +415,8 @@ pub fn normalize_transcript_line(line: &str, line_idx: usize) -> Vec<Value> {
                 }
             }
 
-            if !content.is_empty() || !thinking.is_empty() {
+            // Only emit an assistant bubble when there is visible assistant text (avoid blank bubbles on tool-only steps)
+            if !content.is_empty() {
                 out.push(json!({
                     "id": format!("tr-{step_idx}-asst"),
                     "type": "assistant.message",
@@ -411,12 +450,16 @@ pub fn normalize_transcript_line(line: &str, line_idx: usize) -> Vec<Value> {
         "GENERIC" => {
             let content = trim_str(v.get("content").and_then(|c| c.as_str()).unwrap_or(""));
             if !content.is_empty() {
+                let (call_id, tool_name) = pending_tools
+                    .pop_front()
+                    .unwrap_or_else(|| (format!("tr-gen-{step_idx}"), "tool".to_string()));
                 out.push(json!({
                     "id": format!("tr-{step_idx}-gen"),
                     "type": "tool.execution_complete",
                     "timestamp": ts,
                     "data": {
-                        "toolCallId": format!("tr-gen-{step_idx}"),
+                        "toolCallId": call_id,
+                        "toolName": tool_name,
                         "output": content,
                         "ok": !content.to_lowercase().contains("error:")
                     }
@@ -424,7 +467,8 @@ pub fn normalize_transcript_line(line: &str, line_idx: usize) -> Vec<Value> {
             }
         }
         "SYSTEM_MESSAGE" => {
-            let content = trim_str(v.get("content").and_then(|c| c.as_str()).unwrap_or(""));
+            let raw = v.get("content").and_then(|c| c.as_str()).unwrap_or("");
+            let content = format_system_message(raw);
             if !content.is_empty() {
                 out.push(json!({
                     "id": format!("tr-{step_idx}-sys"),
@@ -520,12 +564,13 @@ pub fn read_events(
     }
     let text = String::from_utf8_lossy(&slice[..consumed]);
     let mut events = Vec::new();
+    let mut pending_tools: VecDeque<(String, String)> = VecDeque::new();
     for (idx, line) in text.lines().enumerate() {
         let t = line.trim();
         if t.is_empty() {
             continue;
         }
-        events.extend(normalize_transcript_line(t, idx));
+        events.extend(normalize_transcript_line_with_pending(t, idx, &mut pending_tools));
     }
 
     json!({

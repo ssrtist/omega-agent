@@ -1,5 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+// @ts-expect-error jsdom has no bundled TypeScript declarations
+import { JSDOM } from 'jsdom';
+
+// Provide a real DOM for DOMPurify in Node unit tests (matches WebView2 runtime path)
+if (typeof globalThis.window === 'undefined') {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  Object.defineProperty(globalThis, 'window', { value: dom.window, configurable: true });
+  Object.defineProperty(globalThis, 'document', { value: dom.window.document, configurable: true });
+}
+
 import {
   buildNewMessagesChipPrompt,
   computeConversationUnread,
@@ -18,30 +28,35 @@ import {
 
 test('EM-04 / EM-05 / EM-06: HTML sanitiser strips XSS, CSS @import, blocks remote images, and enforces 1.5 MB cid cap', () => {
   const dirty =
-    '<style>@import url(https://evil.test/a.css); .x { position: fixed; background: url(https://evil.test/bg.png); }</style>' +
-    '<script>alert(1)</script><iframe src="https://evil.test"></iframe><form><input /></form>' +
+    '<style>@import url(https://evil.test/a.css); .x { position: fixed; background: url(//evil.test/track.png); }</style>' +
+    '<script>alert(1)</script><scr<script>ipt>alert(2)</script><iframe src="https://evil.test"></iframe><form><input /></form>' +
+    '<img/onerror="alert(3)" src="x">' +
     '<div onclick="steal()"><a href="javascript:alert(1)" target="_blank">Bad</a>' +
+    '<a href=javascript:alert(4)>BadUnquoted</a>' +
     '<a href="https://safe.example/doc" target="_blank">Good</a>' +
     '<img src="https://track.example/pixel.png" />' +
-    '<img src="cid:small-1" /><img src="cid:huge-2" /></div>';
+    '<img src="cid:small-1" /><img src="cid:huge-2" /><img src="cid:evil-mime" /></div>';
 
   const resBlocked = sanitizeConnectorHtml(dirty, {
     allowRemoteImages: false,
     inlineImages: [
       { cid: 'small-1', contentType: 'image/png', dataBase64: 'AAAA', size: 100 },
       { cid: 'huge-2', contentType: 'image/png', dataBase64: 'BBBB', size: MAX_INLINE_IMAGE_BYTES + 10 },
+      { cid: 'evil-mime', contentType: 'image/png" onerror="alert(9)', dataBase64: 'CCCC', size: 10 },
     ],
   });
 
   assert.equal(resBlocked.hasBlockedImages, true);
-  assert.equal(resBlocked.oversizedInlineCount, 1);
+  assert.equal(resBlocked.oversizedInlineCount, 2);
   assert.ok(!resBlocked.html.includes('<script'));
   assert.ok(!resBlocked.html.includes('<iframe'));
   assert.ok(!resBlocked.html.includes('<form'));
-  assert.ok(!resBlocked.html.includes('onclick='));
+  assert.ok(!resBlocked.html.includes('onclick'));
+  assert.ok(!resBlocked.html.includes('onerror'));
   assert.ok(!resBlocked.html.includes('target='));
   assert.ok(!resBlocked.html.includes('javascript:'));
   assert.ok(!resBlocked.html.includes('@import'));
+  assert.ok(!resBlocked.html.includes('//evil.test'));
   assert.ok(resBlocked.html.includes('position: absolute'));
   assert.ok(resBlocked.html.includes('data:image/png;base64,AAAA'));
   assert.ok(resBlocked.html.includes('Image not shown (too large)'));

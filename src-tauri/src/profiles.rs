@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-pub const PROFILE_FORMAT: &str = "simple-harness-profile";
+pub const PROFILE_FORMAT: &str = "omega-profile";
 pub const PROFILE_VERSION: u32 = 1;
 pub const MAX_PROFILE_BYTES: usize = 1024 * 1024;
 pub const MAX_PROFILE_WORK_TYPES: usize = 50;
@@ -19,7 +19,7 @@ pub const DEFAULT_STARTUP_PROMPT: &str =
 
 /// Built-in engine rules injected via `agy acp` `_meta.antigravity.systemPrompt.append` (`RUL-01..04`).
 pub const RULE_ASK_BRIDGE: &str =
-    "When you need clarification from the user, run `harness-ask` with a clear question and optional `--choices` instead of stopping mid-task.";
+    "When you need clarification from the user, run `omega-ask` with a clear question and optional `--choices` instead of stopping mid-task.";
 pub const RULE_ASK_READONLY: &str =
     "In Read-only sessions, end your reply with a fenced ```harness-question``` JSON block when you need the user to pick an option.";
 pub const RULE_ASK_UNATTENDED: &str =
@@ -27,7 +27,7 @@ pub const RULE_ASK_UNATTENDED: &str =
 pub const RULE_NETWORK_RECOVERY: &str =
     "If a transient network error occurs, retry once with backoff and summarize what succeeded before failing.";
 pub const RULE_ITEM_CITATIONS: &str =
-    "Cite work items as `[<title>](item:<type>/<id>)` so Simple Harness can open them.";
+    "Cite work items as `[<title>](item:<type>/<id>)` so Omega Agent can open them.";
 
 /// Compose the full `_meta.antigravity.systemPrompt.append` text cleanly without touching user git repos (`RUL-01..04`, `INS-01..04`).
 pub fn build_engine_system_prompt_append(
@@ -142,8 +142,8 @@ pub fn export_profile(sh_home: &Path, name: &str, only_type_id: Option<&str>) ->
     json!({
         "format": PROFILE_FORMAT,
         "version": PROFILE_VERSION,
-        "name": if name.trim().is_empty() { "Simple Harness Profile" } else { name.trim() },
-        "exportedFrom": format!("Simple Harness {}", env!("CARGO_PKG_VERSION")),
+        "name": if name.trim().is_empty() { "Omega Agent Profile" } else { name.trim() },
+        "exportedFrom": format!("Omega Agent {}", env!("CARGO_PKG_VERSION")),
         "instructions": instructions,
         "triageLabels": triage_labels,
         "workTypes": clean_wts,
@@ -197,7 +197,7 @@ pub fn preview_profile_import(sh_home: &Path, raw_json: &str) -> Result<Value, S
     }
     let ver = doc.get("version").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
     if ver == 0 || ver > PROFILE_VERSION {
-        return Err(format!("This profile was made for a newer Simple Harness (version {ver})."));
+        return Err(format!("This profile was made for a newer Omega Agent (version {ver})."));
     }
 
     let raw_wts = doc
@@ -473,7 +473,7 @@ mod tests {
 
         // RUL-01..04 engine rule builder
         let prompt_append = build_engine_system_prompt_append(true, true, "on", "allow-all", true, "Always write tests.");
-        assert!(prompt_append.contains("harness-ask"));
+        assert!(prompt_append.contains("omega-ask"));
         assert!(prompt_append.contains("item.json"));
         assert!(prompt_append.contains("Always write tests."));
 

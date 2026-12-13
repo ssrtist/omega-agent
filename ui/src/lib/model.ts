@@ -202,6 +202,9 @@ export function foldEvents(events: ConvEvent[], streamingDelta = '', isRunning =
   const flushSteps = () => {
     if (curSteps && (curSteps.tools.length > 0 || curSteps.notes.length > 0)) {
       curSteps.running = false;
+      for (const tc of curSteps.tools) {
+        tc.pending = false;
+      }
       out.push(curSteps);
     }
     curSteps = null;
@@ -289,10 +292,10 @@ export function foldEvents(events: ConvEvent[], streamingDelta = '', isRunning =
       }
       case 'assistant.message': {
         flushSteps();
-        const content = String(data.content ?? '');
-        const thinking = String(data.thinking ?? '');
+        const content = String(data.content ?? '').trim();
+        const thinking = String(data.thinking ?? '').trim();
         const model = String(data.model ?? '');
-        if (content || thinking) {
+        if (content) {
           out.push({
             kind: 'assistant',
             id: ev.id,
@@ -329,6 +332,11 @@ export function foldEvents(events: ConvEvent[], streamingDelta = '', isRunning =
 
   if (curSteps) {
     curSteps.running = isRunning;
+    if (!isRunning) {
+      for (const tc of curSteps.tools) {
+        tc.pending = false;
+      }
+    }
     out.push(curSteps);
   }
 

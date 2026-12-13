@@ -53,22 +53,22 @@ pub fn sandbox_root() -> Option<PathBuf> {
 
 pub fn default_install_dest() -> PathBuf {
     if let Some(sb) = sandbox_root() {
-        return sb.join("Programs").join("SimpleHarness");
+        return sb.join("Programs").join("OmegaAgent");
     }
     std::env::var("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| user_home().join("AppData").join("Local"))
         .join("Programs")
-        .join("SimpleHarness")
+        .join("OmegaAgent")
 }
 
 fn reg_uninstall_key() -> String {
     if let Some(sb) = sandbox_root() {
         let canon = sb.to_string_lossy().to_ascii_lowercase();
         let h = &sha256_hex(canon.as_bytes())[..16];
-        format!(r"HKCU\Software\SimpleHarness-sandbox\{h}\Uninstall\SimpleHarness")
+        format!(r"HKCU\Software\OmegaAgent-sandbox\{h}\Uninstall\OmegaAgent")
     } else {
-        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\SimpleHarness".to_string()
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\OmegaAgent".to_string()
     }
 }
 
@@ -76,7 +76,7 @@ fn reg_env_key() -> String {
     if let Some(sb) = sandbox_root() {
         let canon = sb.to_string_lossy().to_ascii_lowercase();
         let h = &sha256_hex(canon.as_bytes())[..16];
-        format!(r"HKCU\Software\SimpleHarness-sandbox\{h}\Environment")
+        format!(r"HKCU\Software\OmegaAgent-sandbox\{h}\Environment")
     } else {
         r"HKCU\Environment".to_string()
     }
@@ -97,7 +97,7 @@ pub fn check_dest_writable(dest: &Path) -> Result<(), String> {
         anc
     };
     let probe = probe_dir.join(format!(
-        ".harness-write-probe-{}-{}.tmp",
+        ".omega-write-probe-{}-{}.tmp",
         std::process::id(),
         now_epoch_ms()
     ));
@@ -124,8 +124,8 @@ fn validate_install_dest(src: &Path, dest: &Path) -> Result<(), String> {
     if !dest.is_absolute() || dest.parent().is_none() {
         return Err("Destination must be an absolute path with a parent folder.".into());
     }
-    if !src.join("harness.exe").is_file() {
-        return Err(format!("Source folder does not contain harness.exe: {}", src.display()));
+    if !src.join("omega.exe").is_file() {
+        return Err(format!("Source folder does not contain omega.exe: {}", src.display()));
     }
     if let Some(sb) = sandbox_root() {
         if !norm_lower(dest).starts_with(&norm_lower(&sb)) {
@@ -156,8 +156,8 @@ fn validate_install_dest(src: &Path, dest: &Path) -> Result<(), String> {
                 let name = ent.file_name().to_string_lossy().to_ascii_lowercase();
                 if name == "installer.files"
                     || name.contains(".old-")
-                    || name.ends_with(".harness-new")
-                    || name.starts_with(".harness-write-probe-")
+                    || name.ends_with(".omega-new")
+                    || name.starts_with(".omega-write-probe-")
                 {
                     continue;
                 }
@@ -170,7 +170,7 @@ fn validate_install_dest(src: &Path, dest: &Path) -> Result<(), String> {
                 }
                 if prev_manifest.is_empty() {
                     return Err(format!(
-                        "Destination '{}' is not empty (contains '{}'). Pick an empty or Simple Harness folder.",
+                        "Destination '{}' is not empty (contains '{}'). Pick an empty or Omega Agent folder.",
                         dest.display(),
                         ent.file_name().to_string_lossy()
                     ));
@@ -247,7 +247,7 @@ pub fn run_install(opts: &InstallOptions) -> Value {
             if let Some(parent) = dst_p.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            let staging = PathBuf::from(format!("{}.harness-new", dst_p.to_string_lossy()));
+            let staging = PathBuf::from(format!("{}.omega-new", dst_p.to_string_lossy()));
             if let Err(e) = fs::copy(&src_p, &staging) {
                 return json!({ "ok": false, "error": format!("copy {rf}: {e}"), "rolledBack": true });
             }
@@ -267,10 +267,11 @@ pub fn run_install(opts: &InstallOptions) -> Value {
 
     // Register HKCU Uninstall key (or sandboxed HKCU key)
     let key = reg_uninstall_key();
-    let exe_str = opts.dest_dir.join("harness.exe").to_string_lossy().to_string();
+    let exe_str = opts.dest_dir.join("omega.exe").to_string_lossy().to_string();
     let dest_str = opts.dest_dir.to_string_lossy().to_string();
     let reg_ops: &[(&str, &str, String)] = &[
-        ("DisplayName", "REG_SZ", "Simple Harness".into()),
+        ("DisplayName", "REG_SZ", "Omega Agent".into()),
+        ("Comments", "REG_SZ", "Omega Agent - Unified AI Session Manager".into()),
         ("DisplayVersion", "REG_SZ", env!("CARGO_PKG_VERSION").into()),
         ("DisplayIcon", "REG_SZ", format!("{exe_str},0")),
         ("InstallLocation", "REG_SZ", dest_str.clone()),
@@ -309,8 +310,8 @@ pub fn run_uninstall(opts: &UninstallOptions) -> Value {
             return json!({ "ok": false, "error": "Destination is outside SH_INSTALL_SANDBOX." });
         }
     }
-    if !opts.dest_dir.join("harness.exe").is_file() {
-        return json!({ "ok": false, "error": "No Simple Harness installation found at destination." });
+    if !opts.dest_dir.join("omega.exe").is_file() {
+        return json!({ "ok": false, "error": "No Omega Agent installation found at destination." });
     }
 
     let mut removed_files = 0usize;
@@ -364,7 +365,7 @@ pub fn run_uninstall(opts: &UninstallOptions) -> Value {
         "dest": opts.dest_dir.to_string_lossy().to_string(),
         "removedFiles": removed_files,
         "keptForeign": kept_foreign,
-        "message": "Simple Harness was uninstalled. Your skills and sessions in ~\\.gemini were not touched."
+        "message": "Omega Agent was uninstalled. Your skills and sessions in ~\\.gemini were not touched."
     })
 }
 
@@ -459,9 +460,9 @@ mod tests {
         let sb = std::env::temp_dir().join(format!("sh-inst-sb-{}", now_epoch_ms()));
         let _ = fs::remove_dir_all(&sb);
         let src = sb.join("pkg");
-        let dest = sb.join("Programs").join("SimpleHarness");
+        let dest = sb.join("Programs").join("OmegaAgent");
         fs::create_dir_all(&src).unwrap();
-        fs::write(src.join("harness.exe"), b"FAKE-EXE").unwrap();
+        fs::write(src.join("omega.exe"), b"FAKE-EXE").unwrap();
         fs::write(src.join("INSTALL.txt"), b"Install instructions").unwrap();
 
         std::env::set_var("SH_INSTALL_SANDBOX", &sb);
@@ -473,7 +474,7 @@ mod tests {
             desktop: false,
         });
         assert_eq!(res["ok"], true, "install failed: {res}");
-        assert!(dest.join("harness.exe").is_file());
+        assert!(dest.join("omega.exe").is_file());
         assert!(dest.join("INSTALLER.files").is_file());
 
         // Drop a foreign user file into dest -> uninstall must preserve it and remove only manifest files
@@ -484,12 +485,12 @@ mod tests {
             delete_secrets: false,
         });
         assert_eq!(un["ok"], true, "uninstall failed: {un}");
-        assert!(!dest.join("harness.exe").exists());
+        assert!(!dest.join("omega.exe").exists());
         assert!(dest.join("user-notes.txt").is_file(), "foreign user file must be kept");
 
         // Clean sandbox registry branch
         let sb_hash = &sha256_hex(sb.to_string_lossy().to_ascii_lowercase().as_bytes())[..16];
-        let _ = reg_delete_key(&format!(r"HKCU\Software\SimpleHarness-sandbox\{sb_hash}"));
+        let _ = reg_delete_key(&format!(r"HKCU\Software\OmegaAgent-sandbox\{sb_hash}"));
         std::env::remove_var("SH_INSTALL_SANDBOX");
         let _ = fs::remove_dir_all(&sb);
     }

@@ -68,7 +68,7 @@
         ? `Version ${res.latest} found, blocked: ${res.applyBlocked}`
         : `New version ${res.latest} is available.`;
     } else {
-      updateMsg = `Simple Harness v${store.version} is up to date.`;
+      updateMsg = `Omega Agent v${store.version} is up to date.`;
     }
   }
 
@@ -86,7 +86,7 @@
   }
 
   async function runRestore() {
-    const picked = await pickDialog('file', store.shHome, 'Select Simple Harness backup zip');
+    const picked = await pickDialog('file', store.shHome, 'Select Omega Agent backup zip');
     const zipPath = picked[0];
     if (!zipPath) return;
     try {

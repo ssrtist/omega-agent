@@ -17,15 +17,40 @@ pub fn user_home() -> PathBuf {
     PathBuf::from(".")
 }
 
-/// `<shHome>` = `%SH_HOME%` else `~\.simple-harness`
-pub fn sh_home() -> PathBuf {
-    if let Ok(p) = std::env::var("SH_HOME") {
-        let trimmed = p.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+/// Recursively copy a legacy state directory (non-destructive one-time migration).
+fn copy_dir_recursive(src: &Path, dst: &Path) {
+    let Ok(rd) = fs::read_dir(src) else {
+        return;
+    };
+    let _ = fs::create_dir_all(dst);
+    for ent in rd.flatten() {
+        let sp = ent.path();
+        let dp = dst.join(ent.file_name());
+        if sp.is_dir() {
+            copy_dir_recursive(&sp, &dp);
+        } else if sp.is_file() && !dp.exists() {
+            let _ = fs::copy(&sp, &dp);
         }
     }
-    user_home().join(".simple-harness")
+}
+
+/// `<omegaHome>` = `%OMEGA_HOME%` else `%SH_HOME%` else `~\.omega` (auto-migrating from `~\.simple-harness` once).
+pub fn sh_home() -> PathBuf {
+    for var in ["OMEGA_HOME", "SH_HOME"] {
+        if let Ok(p) = std::env::var(var) {
+            let trimmed = p.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+    }
+    let home = user_home();
+    let omega_dir = home.join(".omega");
+    let legacy_dir = home.join(".simple-harness");
+    if !omega_dir.exists() && legacy_dir.is_dir() {
+        copy_dir_recursive(&legacy_dir, &omega_dir);
+    }
+    omega_dir
 }
 
 /// Antigravity CLI home = `%AGY_HOME%` else `%GEMINI_DIR%` else `~\.gemini`
@@ -53,7 +78,7 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
 }
 
 pub fn default_workspace_root() -> PathBuf {
-    user_home().join("SimpleHarness-home").join("Default")
+    user_home().join("OmegaAgent-home").join("Default")
 }
 
 pub fn default_config() -> Value {
@@ -80,15 +105,17 @@ pub fn default_config() -> Value {
         "modelDiscovery": true,
         "defaultWorkspaceRoot": def_ws,
         "updateUrl": "",
-        "sessionHideClients": ["harness-probe", "probe"],
+        "sessionHideClients": ["omega-probe", "harness-probe", "probe"],
         "sessionHideNames": [
             "(?i)reply with (exactly|just)",
             "(?i)e2e test",
             "(?i)\\bprobe\\b"
         ],
         "sessionHideCwds": [
+            "(?i)omega-scratch",
             "(?i)harness-scratch",
             "(?i)harness-[a-z-]*probe",
+            "(?i)\\\\\\.omega\\\\",
             "(?i)\\\\\\.simple-harness\\\\"
         ]
     })
@@ -114,8 +141,10 @@ pub fn default_global_state() -> Value {
         "animations": "on",
         "ribbonMode": "full",
         "instructions": {
-            "standing": "",
-            "startup": "",
+            "global": {
+                "standing": "",
+                "startup": ""
+            },
             "categories": {}
         },
         "folderPresets": [],
@@ -206,14 +235,35 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .unwrap_or("state.json");
     let tmp = path.with_file_name(format!(".{file_name}.{pid}.{stamp}.tmp"));
     fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    if let Err(e) = fs::rename(&tmp, path) {
-        // On Windows, rename fails if target exists in some older APIs; fallback copy+remove.
-        if path.exists() {
-            let _ = fs::remove_file(path);
-            if fs::rename(&tmp, path).is_ok() {
-                return Ok(());
-            }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+        let src_w: Vec<u16> = tmp
+            .as_os_str()
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let dst_w: Vec<u16> = path
+            .as_os_str()
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let ok = unsafe {
+            MoveFileExW(
+                src_w.as_ptr(),
+                dst_w.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok != 0 {
+            return Ok(());
         }
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("rename {} -> {}: {e}", tmp.display(), path.display()));
     }
@@ -289,7 +339,9 @@ pub fn save_global_at(home: &Path, state: &Value) -> Result<(), String> {
 
 pub fn load_workspace_at(ws: &Path) -> Value {
     let mut def = default_workspace_state();
-    let path = ws.join(".simple-harness").join("workspace.json");
+    let primary = ws.join(".omega").join("workspace.json");
+    let legacy = ws.join(".simple-harness").join("workspace.json");
+    let path = if primary.is_file() { primary } else { legacy };
     let raw = match fs::read_to_string(&path) {
         Ok(s) => s,
         Err(_) => return def,
@@ -306,7 +358,7 @@ pub fn load_workspace_at(ws: &Path) -> Value {
     def
 }
 
-/// Saves `<ws>\.simple-harness\workspace.json`.
+/// Saves `<ws>\.omega\workspace.json`.
 /// Per 03 §12 #24: if the workspace folder was deleted, refuses without re-creating it and returns `Ok(false)`.
 pub fn save_workspace_at(ws: &Path, state: &Value) -> Result<bool, String> {
     if !ws.is_dir() {
@@ -315,7 +367,7 @@ pub fn save_workspace_at(ws: &Path, state: &Value) -> Result<bool, String> {
     if !state.is_object() {
         return Err("workspace state must be a JSON object".into());
     }
-    let path = ws.join(".simple-harness").join("workspace.json");
+    let path = ws.join(".omega").join("workspace.json");
     atomic_write_json(&path, state)?;
     Ok(true)
 }

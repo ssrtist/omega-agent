@@ -1,7 +1,7 @@
-"""Milestone 1 E2E verification over WebView2 CDP against the real harness.exe binary.
+"""Milestone 1 E2E verification over WebView2 CDP against the real omega.exe binary.
 
 Verifies: WIN-01..10, WIN-15, TAB-01..07, RIB-02..11, FIL-01, THM-01..02, PRD-09, PRD-13, SB-01..04.
-Automatically launches harness.exe non-elevated (Medium Integrity) when run from an Administrator shell.
+Automatically launches omega.exe non-elevated (Medium Integrity) when run from an Administrator shell.
 """
 
 import ctypes
@@ -17,9 +17,9 @@ import urllib.request
 from playwright.sync_api import sync_playwright
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "harness.exe"
+HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "omega.exe"
 CDP_PORT = 9571
-TASK_NAME = "SimpleHarnessE2EM1"
+TASK_NAME = "OmegaAgentE2EM1"
 
 
 def is_admin() -> bool:
@@ -68,7 +68,7 @@ def main() -> int:
     wv2_dir = tmp_root / "wv2"
     ws_dir = tmp_root / "demo-project"
     ws_dir.mkdir(parents=True, exist_ok=True)
-    inst_file = ws_dir / ".simple-harness" / "instance.json"
+    inst_file = ws_dir / ".omega" / "instance.json"
 
     browser_args = (
         f"--remote-debugging-port={CDP_PORT} "
@@ -131,7 +131,7 @@ def main() -> int:
                     break
                 time.sleep(0.25)
 
-            assert page is not None, "Could not find Simple Harness main webview page"
+            assert page is not None, "Could not find Omega Agent main webview page"
             page.wait_for_selector(".app", timeout=15000)
             # Wait for launch splash to clear
             page.wait_for_function("() => !document.querySelector('.splash')", timeout=10000)
@@ -212,11 +212,11 @@ def main() -> int:
 
         if proc is not None:
             rc = proc.wait(timeout=10)
-            assert rc == 0, f"harness.exe exited with code {rc}"
+            assert rc == 0, f"omega.exe exited with code {rc}"
         wait_for_instance_exit(inst_file, timeout_s=10.0)
         assert (sh_home / "config.json").is_file(), "config.json should be persisted"
         assert (sh_home / "global.json").is_file(), "global.json should be persisted"
-        assert (ws_dir / ".simple-harness" / "workspace.json").is_file(), "workspace.json should be persisted"
+        assert (ws_dir / ".omega" / "workspace.json").is_file(), "workspace.json should be persisted"
         print("[OK] WIN-15 / PRD-11 / PRD-12: clean exit, persistence, and instance.json cleanup verified")
         return 0
     finally:

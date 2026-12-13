@@ -16,7 +16,7 @@
   <div class="wnw-modal" role="dialog" aria-modal="true" aria-label="What's new">
     <header class="wnw-head">
       <div>
-        <h2>What's new in Simple Harness {toVersion}</h2>
+        <h2>What's new in Omega Agent {toVersion}</h2>
         {#if fromVersion}
           <p class="wnw-sub">You upgraded from {fromVersion} to {toVersion}.</p>
         {/if}

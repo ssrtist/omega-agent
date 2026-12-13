@@ -908,10 +908,14 @@
   .sact {
     border: 0;
     background: transparent;
-    padding: 1px 3px;
+    min-width: 20px;
+    min-height: 20px;
+    padding: 2px;
     cursor: pointer;
     opacity: 0;
     display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .srow:hover .sact,
   .sact.pinned {

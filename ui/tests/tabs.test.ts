@@ -42,7 +42,15 @@ test('TAB-06 / TAB-07: reorder, Ctrl+Tab cycle, Ctrl+1..9 selection, closed stac
   assert.equal(stack[0].id, 'c14');
 });
 
-test('WIN-13: resume at launch drops view tabs and unedited drafts', () => {
-  const restored = filterRestorableTabs(sample);
+test('WIN-13: resume at launch drops view tabs and unedited drafts and resets transient running flags', () => {
+  const withRunning: WorkspaceTab[] = [
+    { ...sample[0], running: true, waitingSubAgents: 2, questionPending: true, warmAcp: true },
+    ...sample.slice(1),
+  ];
+  const restored = filterRestorableTabs(withRunning);
   assert.deepEqual(restored.map((t) => t.id), ['s1', 's2', 't1', 'd2']);
+  assert.equal(restored[0].running, false);
+  assert.equal(restored[0].waitingSubAgents, 0);
+  assert.equal(restored[0].questionPending, false);
+  assert.equal(restored[0].warmAcp, false);
 });

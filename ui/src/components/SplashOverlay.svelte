@@ -9,11 +9,11 @@
   let { version, engineName }: Props = $props();
 </script>
 
-<div class="splash" role="status" aria-label="Starting Simple Harness">
+<div class="splash" role="status" aria-label="Starting Omega Agent">
   <div class="splash-card">
     <BrandMark size={48} />
-    <div class="splash-title">Simple Harness</div>
-    <div class="splash-sub">v{version} · {engineName}</div>
+    <div class="splash-title">Omega Agent</div>
+    <div class="splash-sub">Unified AI Session Manager · v{version} · {engineName}</div>
   </div>
 </div>
 

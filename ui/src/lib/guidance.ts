@@ -4,7 +4,7 @@
  */
 
 export const HANDOFF_PROMPT = [
-  "Simple Harness hand-off: this session's context window is nearly full, so the work will continue in a NEW session that cannot see this conversation.",
+  "Omega Agent hand-off: this session's context window is nearly full, so the work will continue in a NEW session that cannot see this conversation.",
   'Write a hand-off summary for that new session: the goal; what has been done (file paths, commits, item references, commands that matter); the current state; decisions and constraints that still apply; open questions; and the exact next steps, in order.',
   'Do not do any further work and do not call tools. Reply with only the summary, in Markdown.',
 ].join('\n');
@@ -194,8 +194,8 @@ export const WHATS_NEW_ITEMS: readonly WhatsNewEntry[] = [
 export const GLOSSARY_TERMS: Record<string, string> = {
   session: 'A conversation thread with Antigravity saved under your Antigravity brain directory.',
   turn: 'One prompt sent to Antigravity together with all tool steps and its reply.',
-  'project folder': 'The working folder Simple Harness opens in this window and uses as the default folder for new sessions.',
-  'started here': 'Sessions that were created or continued inside Simple Harness.',
+  'project folder': 'The working folder Omega Agent opens in this window and uses as the default folder for new sessions.',
+  'started here': 'Sessions that were created or continued inside Omega Agent.',
   history: 'All Antigravity sessions found on this machine, including ones started in the terminal.',
   'my items': 'A personal pinned list of links, files, and work items you want close at hand.',
   scoped: 'Permission mode that allows edits, read-only commands, and safe git/python calls while asking before anything else.',

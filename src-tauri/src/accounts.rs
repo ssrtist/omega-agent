@@ -1,8 +1,9 @@
 //! Multi-account Antigravity CLI profile vault & switcher.
 //!
 //! Credentials (`gemini:antigravity` UTF-8 JSON blobs) stay strictly in Windows Credential Manager
-//! under `SimpleHarness:agy-account:<id>`. Only non-secret metadata (`email`, `label`, `authMethod`,
-//! `fingerprint`, `lastQuota`) is persisted in `<shHome>/accounts.json`.
+//! under `OmegaAgent:agy-account:<id>` (with automatic read/migration from legacy
+//! `SimpleHarness:agy-account:<id>`). Only non-secret metadata (`email`, `label`, `authMethod`,
+//! `fingerprint`, `lastQuota`) is persisted in `<omegaHome>/accounts.json`.
 
 use crate::config::atomic_write_json;
 use crate::secrets::{self, secret_fingerprint, RawCred};
@@ -14,7 +15,8 @@ use std::path::{Path, PathBuf};
 
 pub const AGY_CRED_TARGET: &str = "gemini:antigravity";
 pub const AGY_CRED_USER: &str = "antigravity";
-const PROFILE_CRED_PREFIX: &str = "SimpleHarness:agy-account:";
+const PROFILE_CRED_PREFIX: &str = "OmegaAgent:agy-account:";
+const LEGACY_PROFILE_CRED_PREFIX: &str = "SimpleHarness:agy-account:";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +55,35 @@ fn accounts_path(sh_home: &Path) -> PathBuf {
 
 pub fn profile_cred_target(id: &str) -> String {
     format!("{PROFILE_CRED_PREFIX}{id}")
+}
+
+fn legacy_profile_cred_target(id: &str) -> String {
+    format!("{LEGACY_PROFILE_CRED_PREFIX}{id}")
+}
+
+/// Read a saved profile credential from Windows Credential Manager, transparently
+/// migrating legacy `SimpleHarness:agy-account:<id>` entries on first access.
+fn read_profile_cred(id: &str) -> Option<RawCred> {
+    let target = profile_cred_target(id);
+    if let Some(raw) = secrets::read_raw_cred(&target) {
+        return Some(raw);
+    }
+    let legacy = legacy_profile_cred_target(id);
+    if let Some(raw) = secrets::read_raw_cred(&legacy) {
+        let user = if raw.user_name.trim().is_empty() {
+            AGY_CRED_USER
+        } else {
+            raw.user_name.as_str()
+        };
+        let _ = secrets::write_raw_cred(&target, user, &raw.bytes);
+        return Some(raw);
+    }
+    None
+}
+
+fn delete_profile_cred(id: &str) {
+    secrets::delete_raw_cred(&profile_cred_target(id));
+    secrets::delete_raw_cred(&legacy_profile_cred_target(id));
 }
 
 pub fn load_accounts_store(sh_home: &Path) -> AccountsStore {
@@ -179,7 +210,7 @@ fn capture_cred_into_store(
     if let Some(idx) = matched_idx {
         let id = store.profiles[idx].id.clone();
         let target = profile_cred_target(&id);
-        let cred_missing = secrets::read_raw_cred(&target).is_none();
+        let cred_missing = read_profile_cred(&id).is_none();
         let fp_changed = store.profiles[idx].fingerprint != info.fingerprint;
         let mut dirty = false;
 
@@ -236,7 +267,7 @@ pub fn build_status_value(store: &AccountsStore, active_info: Option<&ActiveCred
         .profiles
         .iter()
         .map(|p| {
-            let has_cred = secrets::read_raw_cred(&profile_cred_target(&p.id)).is_some();
+            let has_cred = read_profile_cred(&p.id).is_some();
             json!({
                 "id": p.id,
                 "label": p.label,
@@ -328,7 +359,7 @@ pub fn switch_account_with(
         .position(|p| p.id == id)
         .ok_or_else(|| format!("Account profile '{id}' not found."))?;
 
-    let target_cred = secrets::read_raw_cred(&profile_cred_target(id)).ok_or_else(|| {
+    let target_cred = read_profile_cred(id).ok_or_else(|| {
         "Saved credentials for this profile are missing. Sign in again to restore it.".to_string()
     })?;
     let target_info = inspect_raw_cred(&target_cred)
@@ -396,7 +427,7 @@ pub fn remove_account_with(
     }
 
     store.profiles.remove(pos);
-    secrets::delete_raw_cred(&profile_cred_target(id));
+    delete_profile_cred(id);
 
     let mut signed_out = false;
     if was_active {

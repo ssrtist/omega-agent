@@ -1,4 +1,4 @@
-"""Milestone 4 E2E verification over WebView2 CDP against real harness.exe + agy usage.
+"""Milestone 4 E2E verification over WebView2 CDP against real omega.exe + agy usage.
 
 Verifies:
 - STH-01: Empty Home renders 6-step Start here checklist with progress bar & Hide toggle
@@ -19,9 +19,9 @@ import urllib.request
 from playwright.sync_api import sync_playwright
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "harness.exe"
+HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "omega.exe"
 CDP_PORT = 9574
-TASK_NAME = "SimpleHarnessE2EM4"
+TASK_NAME = "OmegaAgentE2EM4"
 
 
 def is_admin() -> bool:
@@ -70,7 +70,7 @@ def main() -> int:
     wv2_dir = tmp_root / "wv2"
     ws_dir = tmp_root / "m4-project"
     ws_dir.mkdir(parents=True, exist_ok=True)
-    inst_file = ws_dir / ".simple-harness" / "instance.json"
+    inst_file = ws_dir / ".omega" / "instance.json"
 
     browser_args = (
         f"--remote-debugging-port={CDP_PORT} "
@@ -132,7 +132,7 @@ def main() -> int:
                     break
                 time.sleep(0.25)
 
-            assert page is not None, "Could not find Simple Harness main webview page"
+            assert page is not None, "Could not find Omega Agent main webview page"
             page.wait_for_selector(".app", timeout=15000)
             page.wait_for_function("() => !document.querySelector('.splash')", timeout=10000)
 

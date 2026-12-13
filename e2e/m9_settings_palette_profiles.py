@@ -1,4 +1,4 @@
-"""Milestone 9 E2E verification over WebView2 CDP against real harness.exe.
+"""Milestone 9 E2E verification over WebView2 CDP against real omega.exe.
 
 Verifies:
 - PAL-01..05: Ctrl+K opens Go to… command palette, `#zoom` finds Appearance › Zoom and jumps straight to Settings
@@ -6,7 +6,7 @@ Verifies:
 - KEY-01 / KEY-02: Ctrl+/ opens Keyboard shortcuts view with filterable key table
 - SKL-01..02: Skills hub lists live installed Antigravity skills from ~/.gemini/skills/
 - PRF-02..05 / CT-27: Profile import diff dialog shows program path & Needs review, imports disabled + Needs review
-- AUT-01..04: Automations dialog creates and lists an automation persisted in .simple-harness/automations.json
+- AUT-01..04: Automations dialog creates and lists an automation persisted in .omega/automations.json
 """
 
 import ctypes
@@ -21,9 +21,9 @@ import urllib.request
 from playwright.sync_api import sync_playwright
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "harness.exe"
+HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "omega.exe"
 CDP_PORT = 9579
-TASK_NAME = "SimpleHarnessE2EM9"
+TASK_NAME = "OmegaAgentE2EM9"
 
 
 def is_admin() -> bool:
@@ -73,7 +73,7 @@ def main() -> int:
     ws_dir = tmp_root / "m9-project"
     sh_home.mkdir(parents=True, exist_ok=True)
     ws_dir.mkdir(parents=True, exist_ok=True)
-    inst_file = ws_dir / ".simple-harness" / "instance.json"
+    inst_file = ws_dir / ".omega" / "instance.json"
 
     (sh_home / "global.json").write_text(json.dumps({"uiMode": "power"}), encoding="utf-8")
 
@@ -157,7 +157,7 @@ def main() -> int:
             page.get_by_role("button", name="Import profile…").click()
             page.wait_for_selector('.pi-box', timeout=6000)
             sample_prof = {
-                "format": "simple-harness-profile",
+                "format": "omega-profile",
                 "version": 1,
                 "name": "E2E Pack",
                 "workTypes": [
@@ -208,7 +208,7 @@ def main() -> int:
             page.locator('.am-form textarea').fill("Check repo status")
             page.get_by_role("button", name="Save automation").click()
             page.wait_for_selector('.am-card >> text=E2E Smoke', timeout=6000)
-            assert (ws_dir / ".simple-harness" / "automations.json").is_file()
+            assert (ws_dir / ".omega" / "automations.json").is_file()
             page.locator('.am-head').get_by_role("button", name="Close").click()
 
             assert "\u2014" not in page.inner_text("body"), "Em dash found in UI!"

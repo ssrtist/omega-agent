@@ -1,4 +1,4 @@
-"""Milestone 6 E2E verification over WebView2 CDP against real harness.exe + Windows ConPTY.
+"""Milestone 6 E2E verification over WebView2 CDP against real omega.exe + Windows ConPTY.
 
 Verifies:
 - TRM-01 / TRM-02 / TRM-06: Console button opens live ConPTY PowerShell tab with xterm.js; typing `echo M6_TERM_LIVE_OK` renders output
@@ -19,9 +19,9 @@ import urllib.request
 from playwright.sync_api import sync_playwright
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "harness.exe"
+HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "omega.exe"
 CDP_PORT = 9576
-TASK_NAME = "SimpleHarnessE2EM6"
+TASK_NAME = "OmegaAgentE2EM6"
 
 
 def is_admin() -> bool:
@@ -70,7 +70,7 @@ def main() -> int:
     wv2_dir = tmp_root / "wv2"
     ws_dir = tmp_root / "m6-project"
     ws_dir.mkdir(parents=True, exist_ok=True)
-    inst_file = ws_dir / ".simple-harness" / "instance.json"
+    inst_file = ws_dir / ".omega" / "instance.json"
 
     browser_args = (
         f"--remote-debugging-port={CDP_PORT} "
@@ -132,7 +132,7 @@ def main() -> int:
                     break
                 time.sleep(0.25)
 
-            assert page is not None, "Could not find Simple Harness main webview page"
+            assert page is not None, "Could not find Omega Agent main webview page"
             page.wait_for_selector(".app", timeout=15000)
             page.wait_for_function("() => !document.querySelector('.splash')", timeout=10000)
 

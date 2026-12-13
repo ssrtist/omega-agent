@@ -32,7 +32,7 @@
       <button
         type="button"
         class="sb-btn sb-stop-read"
-        onclick={() => (store.readingAloud = false)}
+        onclick={() => store.stopReading()}
       >
         ■ Stop reading
       </button>
@@ -195,9 +195,10 @@
   .statusbar {
     position: relative;
     height: 24px;
-    display: grid;
-    grid-template-columns: 1fr auto 1fr;
+    display: flex;
     align-items: center;
+    justify-content: space-between;
+    gap: 10px;
     padding: 0 8px;
     background: var(--status-bg);
     color: var(--status-fg);
@@ -215,10 +216,17 @@
     gap: 8px;
     min-width: 0;
   }
+  .sb-left {
+    flex: 0 1 auto;
+    overflow: hidden;
+  }
   .sb-centre {
+    flex: 1 1 auto;
     justify-content: center;
+    overflow: hidden;
   }
   .sb-right {
+    flex: 0 0 auto;
     justify-content: flex-end;
   }
   .sb-btn {
@@ -284,7 +292,9 @@
     position: fixed;
     right: 8px;
     bottom: 28px;
-    width: 240px;
+    width: 260px;
+    max-height: min(70vh, 460px);
+    overflow-y: auto;
     z-index: 120;
     background: var(--bg);
     color: var(--fg);

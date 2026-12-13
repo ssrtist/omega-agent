@@ -1,4 +1,4 @@
-"""Milestone 8 E2E verification over WebView2 CDP against real harness.exe + web_stub.py.
+"""Milestone 8 E2E verification over WebView2 CDP against real omega.exe + web_stub.py.
 
 Verifies:
 - WB-01 / EM-13..14 / MS-10..11: Live web-list, web-email, and web-messaging connectors read from web_stub.py
@@ -22,10 +22,10 @@ import urllib.request
 from playwright.sync_api import sync_playwright
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "harness.exe"
+HARNESS_EXE = REPO_ROOT / "src-tauri" / "target" / "debug" / "omega.exe"
 WEB_STUB = REPO_ROOT / "e2e" / "stubs" / "web_stub.py"
 CDP_PORT = 9578
-TASK_NAME = "SimpleHarnessE2EM8"
+TASK_NAME = "OmegaAgentE2EM8"
 
 
 def is_admin() -> bool:
@@ -75,7 +75,7 @@ def main() -> int:
     ws_dir = tmp_root / "m8-project"
     sh_home.mkdir(parents=True, exist_ok=True)
     ws_dir.mkdir(parents=True, exist_ok=True)
-    inst_file = ws_dir / ".simple-harness" / "instance.json"
+    inst_file = ws_dir / ".omega" / "instance.json"
 
     # 1. Start real web_stub.py
     stub_proc = subprocess.Popen(

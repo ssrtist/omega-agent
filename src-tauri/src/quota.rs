@@ -280,17 +280,33 @@ pub fn fetch_agy_quota(agy_path: &str, force_refresh: bool) -> Value {
 
 pub fn format_quota_payload(entries: &[UsageBucket]) -> Value {
     let mut min_pct: u8 = 100;
-    let mut summary_parts: Vec<String> = Vec::new();
+    // Deduplicate by short model family, keeping the lowest remaining % for each family in first-seen order
+    let mut fam_order: Vec<String> = Vec::new();
+    let mut fam_min: HashMap<String, u8> = HashMap::new();
     for e in entries {
         if e.remaining_pct < min_pct {
             min_pct = e.remaining_pct;
         }
-        if e.window.to_ascii_lowercase().contains("5") || summary_parts.len() < 2 {
-            let short_fam = e.family.split_whitespace().next().unwrap_or(&e.family);
-            summary_parts.push(format!("{short_fam} {}%", e.remaining_pct));
+        let short_fam = e
+            .family
+            .split_whitespace()
+            .next()
+            .unwrap_or(&e.family)
+            .to_string();
+        if let Some(prev) = fam_min.get_mut(&short_fam) {
+            if e.remaining_pct < *prev {
+                *prev = e.remaining_pct;
+            }
+        } else {
+            fam_order.push(short_fam.clone());
+            fam_min.insert(short_fam, e.remaining_pct);
         }
     }
-    summary_parts.truncate(2);
+    let summary_parts: Vec<String> = fam_order
+        .into_iter()
+        .take(3)
+        .filter_map(|fam| fam_min.get(&fam).map(|pct| format!("{fam} {pct}%")))
+        .collect();
     let summary = if summary_parts.is_empty() {
         "Quota: ready".to_string()
     } else {
@@ -324,14 +340,20 @@ mod tests {
     fn crd_01_formats_agy_quota_and_flags_low_under_10_pct() {
         let entries = vec![
             UsageBucket {
-                family: "Gemini".into(),
-                window: "5-hour".into(),
+                family: "Gemini Models".into(),
+                window: "Weekly Limit Remaining".into(),
+                remaining_pct: 100,
+                resets_at: Some("2026-12-20T03:49:06Z".into()),
+            },
+            UsageBucket {
+                family: "Gemini Models".into(),
+                window: "Five Hour Limit Remaining".into(),
                 remaining_pct: 95,
                 resets_at: Some("2026-12-09T09:00:00Z".into()),
             },
             UsageBucket {
-                family: "Claude".into(),
-                window: "5-hour".into(),
+                family: "Claude and GPT models".into(),
+                window: "Weekly Limit Remaining".into(),
                 remaining_pct: 8,
                 resets_at: None,
             },
@@ -340,6 +362,7 @@ mod tests {
         assert_eq!(v["available"], true);
         assert_eq!(v["low"], true);
         assert_eq!(v["minPercentRemaining"], 8);
-        assert!(v["summary"].as_str().unwrap().contains("Gemini 95%"));
+        let summary = v["summary"].as_str().unwrap();
+        assert_eq!(summary, "Quota: Gemini 95% · Claude 8%");
     }
 }

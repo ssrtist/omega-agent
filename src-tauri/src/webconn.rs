@@ -597,7 +597,7 @@ pub fn http_request(
             cfg.push_str(&format!("url = \"{}\"\n", cur_url.replace('"', "\\\"")));
             cfg.push_str(&format!("request = \"{}\"\n", method));
             cfg.push_str(&format!(
-                "user-agent = \"SimpleHarness/{} (+connector {})\"\n",
+                "user-agent = \"OmegaAgent/{} (+connector {})\"\n",
                 env!("CARGO_PKG_VERSION"),
                 type_id
             ));
@@ -772,7 +772,7 @@ pub fn http_request(
             if resp_result.status == 429 {
                 return Err(web_err(
                     "rate_limited",
-                    "The site asked Simple Harness to slow down.",
+                    "The site asked Omega Agent to slow down.",
                     true,
                     if ra > 0 { Some(ra) } else { None },
                 ));
