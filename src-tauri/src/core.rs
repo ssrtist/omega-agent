@@ -1136,9 +1136,24 @@ impl Core {
                     .lock()
                     .ok()
                     .and_then(|g| g.session_conv_ids.get(id).cloned())
+                    .or_else(|| {
+                        let global = load_global_at(&self.sh_home);
+                        let cid = global
+                            .get("meta")
+                            .and_then(|m| m.get(id))
+                            .and_then(|entry| entry.get("conversationId"))
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.to_string());
+                        if let Some(ref c) = cid {
+                            if let Ok(mut g) = self.inner.lock() {
+                                g.session_conv_ids.insert(id.to_string(), c.clone());
+                            }
+                        }
+                        cid
+                    })
                     .unwrap_or_else(|| id.to_string());
-                Ok(sessions::read_events(&real_id, offset, before, max_bytes))
-            }
+                Ok(sessions::read_events(&real_id, offset, before, max_bytes))            }
             "search_sessions" => {
                 let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
                 let role = args.get("role").and_then(|v| v.as_str());
