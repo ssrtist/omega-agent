@@ -43,8 +43,19 @@
   let tabRelays = $derived(store.relays.filter((r) => r.sid === tab.id));
   let isWarmAcp = $derived(store.acpWarmIds.includes(tab.id));
   let ctxInfo = $derived(store.contextMap[tab.id]);
+  let cacheNowMs = $state(Date.now());
+  $effect(() => {
+    const exp = ctxInfo?.cacheExpiresAt ?? 0;
+    if (tab.running || !exp || exp <= Date.now()) return;
+    cacheNowMs = Date.now();
+    const timer = setInterval(() => {
+      cacheNowMs = Date.now();
+      if (cacheNowMs >= exp) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  });
   let cacheChip = $derived(
-    formatCacheChip(ctxInfo, Boolean(tab.running), Boolean(store.getActiveAsk(tab.id))),
+    formatCacheChip(ctxInfo, Boolean(tab.running), Boolean(store.getActiveAsk(tab.id)), cacheNowMs),
   );
   let ctxTooltip = $derived.by(() => {
     if (!ctxInfo) return '';
@@ -124,7 +135,7 @@
       e.preventDefault();
       const href = link.getAttribute('href') ?? '';
       const label = link.textContent?.trim() || undefined;
-      store.openLink(href, label, meta?.cwd || store.workspace);
+      store.openLink(href, label, meta?.cwd || store.workspace, tab.id);
     }
   }
 
@@ -179,7 +190,7 @@
             <span
               class="ch-pill"
               class:warm={cacheChip.state === 'warm' || cacheChip.state === 'active'}
-              title={ctxInfo ? `Cache TTL ${ctxInfo.cacheTtlSec}s · ${ctxInfo.coldRewrites} cold rewrites` : 'Prompt cache'}
+              title={ctxInfo ? `Cache TTL ${ctxInfo.cacheTtlSec}s · ${ctxInfo.cacheReadTokens.toLocaleString()} cached tokens · ${ctxInfo.coldRewrites} cold rewrites` : 'Prompt cache'}
             >
               {cacheChip.label}
             </span>
@@ -239,6 +250,17 @@
         >
           Live steps
         </button>
+        {#if tab.kind === 'session'}
+          <button
+            type="button"
+            class="ch-btn"
+            title="Close warm ACP host and resume this session in an integrated agy terminal TUI"
+            disabled={Boolean(tab.running)}
+            onclick={() => store.resumeInTui(tab.id)}
+          >
+            Resume in TUI
+          </button>
+        {/if}
       </div>
     </header>
     {#if subPanelOpen && subagents.length > 0}
@@ -339,8 +361,8 @@
   {/if}
 
   <!-- Message list (CNV-02..12) -->
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div bind:this={scrollEl} class="conv" onscroll={onScroll} onclick={onBodyClick}>
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions, a11y_no_noninteractive_tabindex -->
+  <div bind:this={scrollEl} class="conv" tabindex="-1" onscroll={onScroll} onclick={onBodyClick}>
     {#if conv?.truncated}
       <div class="large-note">
         <span>Large session: showing the most recent part only.</span>
@@ -717,6 +739,15 @@
   }
   .md :global(p:last-child) {
     margin-bottom: 0;
+  }
+  .md :global(a) {
+    color: var(--acc);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .md :global(a.file-ref code) {
+    color: inherit;
+    text-decoration: underline;
   }
   .md :global(code) {
     background: var(--code);

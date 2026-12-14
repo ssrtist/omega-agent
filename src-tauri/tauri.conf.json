@@ -24,7 +24,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http: http://omega-media.localhost https://omega-media.localhost omega-media:; media-src 'self' data: blob: http://omega-media.localhost https://omega-media.localhost omega-media:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost http://omega-media.localhost https://omega-media.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
     }
   },
   "bundle": {

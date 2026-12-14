@@ -21,6 +21,39 @@ export interface ModelOption {
   label: string;
   group: 'top' | 'more';
   price: string;
+  efforts?: string[];
+  defaultEffort?: string;
+}
+
+const EFFORT_SUFFIX_RE = /^(.+?)-(xhigh|minimal|medium|high|low|max|none)$/i;
+
+/**
+ * Normalize legacy suffixed model IDs (e.g. `gemini-4-neon-low`) into base model + effort.
+ */
+export function normalizeModelAndEffort(
+  modelId: string,
+  effort: string,
+  models: ModelOption[],
+): { model: string; effort: string } {
+  const raw = (modelId || 'auto').trim() || 'auto';
+  const eff = (effort || '').trim().toLowerCase();
+  const direct = models.find((m) => m.id === raw);
+  if (direct) {
+    if (direct.efforts && direct.efforts.length === 0) {
+      return { model: direct.id, effort: '' };
+    }
+    return { model: direct.id, effort: eff };
+  }
+  const m = raw.match(EFFORT_SUFFIX_RE);
+  if (m) {
+    const base = m[1];
+    const implied = m[2].toLowerCase();
+    const baseOpt = models.find((x) => x.id === base);
+    if (baseOpt) {
+      return { model: baseOpt.id, effort: eff || implied };
+    }
+  }
+  return { model: raw, effort: eff };
 }
 
 export interface QuotaBucketInfo {

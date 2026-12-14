@@ -251,16 +251,14 @@
           <legend>Theme</legend>
           <div class="s-acts">
             {#each [
-              ['classic', 'Classic'],
               ['light', 'Light'],
               ['dark', 'Dark'],
-              ['hc', 'High contrast'],
             ] as [th, lbl]}
               <button
                 type="button"
                 class="s-btn"
                 class:primary={store.theme === th}
-                onclick={() => store.setTheme(th as 'classic' | 'light' | 'dark' | 'hc')}
+                onclick={() => store.setTheme(th as 'light' | 'dark')}
               >
                 {lbl}
               </button>
@@ -334,6 +332,17 @@
               Refresh now
             </button>
           </div>
+        </fieldset>
+        <fieldset class="s-grp">
+          <legend>Engine behavior</legend>
+          <label class="s-check">
+            <input
+              type="checkbox"
+              bind:checked={store.encourageParallelTools}
+              onchange={() => store.scheduleSaveGlobal()}
+            />
+            <span>Encourage parallel tool calls per step/turn (faster &amp; more token-efficient)</span>
+          </label>
         </fieldset>
         <details class="s-grp">
           <summary>Engine rules sent via ACP systemPrompt.append</summary>

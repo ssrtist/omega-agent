@@ -105,6 +105,22 @@
     store.setLeftMode(mode);
     if (store.leftRail) store.toggleLeftPane();
   }
+
+  function onPaneListKeyDown(e: KeyboardEvent) {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+    const container = e.currentTarget as HTMLElement;
+    const items = Array.from(container.querySelectorAll<HTMLElement>('.srow, .wrow[tabindex="0"], .hit-row'));
+    if (items.length === 0) return;
+    const active = document.activeElement as HTMLElement | null;
+    const curIdx = active ? items.findIndex((el) => el === active || el.contains(active)) : -1;
+    if (curIdx === -1 && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    let next = 0;
+    if (e.key === 'ArrowDown') next = curIdx < 0 ? 0 : Math.min(items.length - 1, curIdx + 1);
+    else if (e.key === 'ArrowUp') next = curIdx < 0 ? items.length - 1 : Math.max(0, curIdx - 1);
+    else if (e.key === 'End') next = items.length - 1;
+    items[next]?.focus();
+  }
 </script>
 
 {#if asRail}
@@ -233,7 +249,8 @@
     </div>
 
     <!-- Sections body -->
-    <div class="pane-scroll">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="pane-scroll" onkeydown={onPaneListKeyDown}>
       {#if store.leftMode === 'sessions'}
         <!-- Pinned -->
         {#if partitioned.pinned.length > 0 || store.sessionsQuery.trim()}

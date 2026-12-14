@@ -40,6 +40,9 @@
   let pendingCmdText = '';
   let exited = $state(false);
   let exitCode = $state<number | null>(null);
+  const ptyDecoder = new TextDecoder('utf-8', { fatal: false });
+  let cachedWatchPattern = '';
+  let cachedWatchRe: RegExp | null = null;
 
   // Find bar (Ctrl+Shift+F, TRM-04)
   let findOpen = $state(false);
@@ -89,9 +92,13 @@
     if (!term) return;
     term.write(bytes);
     if (watchActive && watchMode === 'regex' && watchRegex.trim()) {
-      recentPlainText = (recentPlainText + new TextDecoder().decode(bytes)).slice(-8000);
+      recentPlainText = (recentPlainText + ptyDecoder.decode(bytes, { stream: true })).slice(-8000);
       try {
-        if (new RegExp(watchRegex, 'i').test(recentPlainText)) {
+        if (watchRegex !== cachedWatchPattern) {
+          cachedWatchPattern = watchRegex;
+          cachedWatchRe = new RegExp(watchRegex, 'i');
+        }
+        if (cachedWatchRe?.test(recentPlainText)) {
           watchActive = false;
           store.showToast(`Terminal watch matched "${watchRegex}".`, 'warn', 'Ask', () => {
             chatExpanded = true;
@@ -99,7 +106,7 @@
           });
         }
       } catch {
-        // invalid regex
+        cachedWatchRe = null;
       }
     }
   }

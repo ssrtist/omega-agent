@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { call, embedAction } from '../lib/api.ts';
+  import { call, embedAction, mediaSrc } from '../lib/api.ts';
   import {
     FEATURE_HIGHLIGHTS,
     GUIDE_SECTIONS,
@@ -128,7 +128,7 @@
     }
     embedAction('hide').catch(() => {});
     if (art.kind === 'file') {
-      loadFilePreview(art.value);
+      loadFilePreview(art.value, art.cwd, art.sessionId);
     } else if (art.kind === 'folder') {
       folderRoot = art.value;
       folderBack = [];
@@ -186,13 +186,17 @@
     };
   });
 
-  async function loadFilePreview(path: string) {
+  async function loadFilePreview(path: string, cwd?: string, sessionId?: string) {
     loadingPreview = true;
     try {
-      const res = await call<Record<string, unknown>>('preview_file', { path });
+      const res = await call<Record<string, unknown>>('preview_file', {
+        path,
+        cwd: cwd || store.workspace,
+        sessionId: sessionId || (store.activeTab?.kind === 'session' ? store.activeTab.id : undefined),
+      });
       if (res?.isDir) {
-        folderRoot = path;
-        await loadFolder(path, false);
+        folderRoot = String(res.path ?? path);
+        await loadFolder(folderRoot, false);
       } else {
         previewData = res;
       }
@@ -270,12 +274,20 @@
     call('open_external', { target }).catch(() => {});
   }
 
+  function resolvedArtifactPath(): string {
+    if (previewData && typeof previewData.path === 'string' && previewData.path) {
+      return previewData.path;
+    }
+    return activeArtifact?.value ?? '';
+  }
+
   async function downloadCurrent() {
     if (!activeArtifact) return;
     const isFileOrFolder = activeArtifact.kind === 'file' || activeArtifact.kind === 'folder';
+    const targetPath = isFileOrFolder ? resolvedArtifactPath() : '';
     const res = await call<{ path?: string }>('download_artifact', {
       kind: isFileOrFolder ? 'path' : 'text',
-      value: isFileOrFolder ? activeArtifact.value : JSON.stringify(activeArtifact.data ?? activeArtifact.value, null, 2),
+      value: isFileOrFolder ? targetPath : JSON.stringify(activeArtifact.data ?? activeArtifact.value, null, 2),
       name: activeArtifact.label || 'artifact.txt',
     }).catch((e) => {
       store.showToast(`Download failed: ${String(e)}`, 'error');
@@ -293,9 +305,23 @@
     store.addChip(store.activeTabId, {
       kind: activeArtifact.kind === 'url' ? 'url' : activeArtifact.kind === 'item' ? 'item' : 'file',
       label: activeArtifact.label,
-      value: activeArtifact.value,
+      value: activeArtifact.kind === 'file' ? resolvedArtifactPath() : activeArtifact.value,
     });
     store.showToast(`Attached "${activeArtifact.label}" to prompt.`, 'ok');
+  }
+
+  function onFolderListKeyDown(e: KeyboardEvent) {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+    const list = e.currentTarget as HTMLElement;
+    const rows = Array.from(list.querySelectorAll<HTMLButtonElement>('.fm-row'));
+    if (rows.length === 0) return;
+    e.preventDefault();
+    const curIdx = rows.findIndex((el) => el === document.activeElement);
+    let next = 0;
+    if (e.key === 'ArrowDown') next = curIdx < 0 ? 0 : Math.min(rows.length - 1, curIdx + 1);
+    else if (e.key === 'ArrowUp') next = curIdx < 0 ? rows.length - 1 : Math.max(0, curIdx - 1);
+    else if (e.key === 'End') next = rows.length - 1;
+    rows[next]?.focus();
   }
 
   function onTabKeyDown(e: KeyboardEvent, idx: number) {
@@ -358,9 +384,9 @@
           <span class="ao-text">
             {activeArtifact ? activeArtifact.origin : 'No artifact selected'}
           </span>
-          <label class="ao-keep">
+          <label class="ao-keep" title="Prevent new turn artifacts from replacing this view">
             <input type="checkbox" bind:checked={store.keepArtifactOpen} />
-            <span>Keep this open</span>
+            <span>Pin artifact</span>
           </label>
         </div>
 
@@ -390,7 +416,7 @@
         <!-- Item header (RPN-05) -->
         {#if activeArtifact}
           <div class="art-head">
-            <span class="ah-path mono" title={activeArtifact.value}>{activeArtifact.label}</span>
+            <span class="ah-path mono" title={resolvedArtifactPath()}>{activeArtifact.label}</span>
             <div class="ah-acts">
               <button type="button" class="ah-btn" title="Download" onclick={downloadCurrent}>
                 ↓ Download
@@ -402,7 +428,7 @@
                 type="button"
                 class="ah-btn"
                 title="Open externally"
-                onclick={() => openOutsideConfirmed(activeArtifact.value)}
+                onclick={() => openOutsideConfirmed(resolvedArtifactPath())}
               >
                 ↗ Open
               </button>
@@ -474,9 +500,43 @@
                     Open outside Omega Agent…
                   </button>
                 </div>
-              {:else if previewData.kind === 'image' && previewData.dataUrl}
+              {:else if previewData.kind === 'image' && (previewData.dataUrl || mediaSrc(resolvedArtifactPath()))}
                 <div class="img-wrap">
-                  <img src={String(previewData.dataUrl)} alt={activeArtifact.label} />
+                  <img
+                    src={previewData.dataUrl ? String(previewData.dataUrl) : mediaSrc(resolvedArtifactPath())}
+                    alt={activeArtifact.label}
+                  />
+                </div>
+              {:else if previewData.kind === 'video'}
+                {@const vsrc = mediaSrc(resolvedArtifactPath())}
+                <div class="media-wrap">
+                  {#if vsrc}
+                    <!-- svelte-ignore a11y_media_has_caption -->
+                    <video class="media-video" controls preload="metadata" src={vsrc}></video>
+                  {:else}
+                    <div class="rp-empty">
+                      <p>Video preview is available in the Omega Agent desktop window.</p>
+                      <button type="button" class="ah-btn" onclick={() => openOutsideConfirmed(resolvedArtifactPath())}>
+                        Open in default player
+                      </button>
+                    </div>
+                  {/if}
+                  <div class="media-meta mono">{resolvedArtifactPath()}</div>
+                </div>
+              {:else if previewData.kind === 'audio'}
+                {@const asrc = mediaSrc(resolvedArtifactPath())}
+                <div class="media-wrap">
+                  {#if asrc}
+                    <audio class="media-audio" controls preload="metadata" src={asrc}></audio>
+                  {:else}
+                    <div class="rp-empty">
+                      <p>Audio preview is available in the Omega Agent desktop window.</p>
+                      <button type="button" class="ah-btn" onclick={() => openOutsideConfirmed(resolvedArtifactPath())}>
+                        Open in default player
+                      </button>
+                    </div>
+                  {/if}
+                  <div class="media-meta mono">{resolvedArtifactPath()}</div>
                 </div>
               {:else if previewData.kind === 'markdown'}
                 <div class="doc-md md">{@html renderMarkdown(String(previewData.text ?? ''))}</div>
@@ -555,7 +615,8 @@
                   Explorer
                 </button>
               </div>
-              <div class="fm-list" class:grid={folderViewMode === 'icons'}>
+              <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+              <div class="fm-list" class:grid={folderViewMode === 'icons'} role="listbox" tabindex="-1" aria-label="Folder contents" onkeydown={onFolderListKeyDown}>
                 {#if folderViewMode === 'details'}
                   <div class="fm-head">
                     <button type="button" onclick={() => { folderSortAsc = folderSortBy === 'name' ? !folderSortAsc : true; folderSortBy = 'name'; }}>
@@ -946,6 +1007,26 @@
     max-width: 100%;
     height: auto;
     border: 1px solid var(--line);
+  }
+  .media-wrap {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .media-video {
+    width: 100%;
+    max-height: 70vh;
+    background: var(--code);
+    border: 1px solid var(--line);
+  }
+  .media-audio {
+    width: 100%;
+  }
+  .media-meta {
+    font-size: 11px;
+    color: var(--dim);
+    word-break: break-all;
   }
   .doc-md {
     padding: 10px 14px;

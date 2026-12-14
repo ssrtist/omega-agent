@@ -295,9 +295,57 @@ pub fn build_status_value(store: &AccountsStore, active_info: Option<&ActiveCred
 
 /// Reconcile `<shHome>/accounts.json` against the active credential in Windows Credential Manager.
 pub fn reconcile_accounts_with(sh_home: &Path, cred_target: &str) -> Value {
+    let (status, _) = reconcile_accounts_guarded_with(sh_home, cred_target);
+    status
+}
+
+/// Reconcile `<shHome>/accounts.json` against Windows Credential Manager without silently
+/// adopting an external overwrite to a different *already-known* profile.
+/// Returns `(status, Option<conflict_payload>)`.
+pub fn reconcile_accounts_guarded_with(sh_home: &Path, cred_target: &str) -> (Value, Option<Value>) {
     let mut store = load_accounts_store(sh_home);
     let raw_opt = secrets::read_raw_cred(cred_target);
     let info_opt = raw_opt.as_ref().and_then(inspect_raw_cred);
+
+    if let (Some(_raw), Some(info)) = (&raw_opt, &info_opt) {
+        if let Some(prev_id) = store.active_id.clone() {
+            let matched_idx = store
+                .profiles
+                .iter()
+                .position(|p| {
+                    p.email.eq_ignore_ascii_case(&info.email) && p.auth_method == info.auth_method
+                })
+                .or_else(|| {
+                    store
+                        .profiles
+                        .iter()
+                        .position(|p| p.fingerprint == info.fingerprint)
+                });
+            if let Some(idx) = matched_idx {
+                let ext_id = store.profiles[idx].id.clone();
+                if ext_id != prev_id {
+                    if let Some(prev_prof) = store.profiles.iter().find(|p| p.id == prev_id) {
+                        let ext_prof = &store.profiles[idx];
+                        let conflict = json!({
+                            "previousId": prev_prof.id,
+                            "previousEmail": prev_prof.email,
+                            "previousLabel": prev_prof.label,
+                            "externalId": ext_prof.id,
+                            "externalEmail": ext_prof.email,
+                            "externalLabel": ext_prof.label
+                        });
+                        let prev_info = ActiveCredInfo {
+                            email: prev_prof.email.clone(),
+                            auth_method: prev_prof.auth_method.clone(),
+                            fingerprint: prev_prof.fingerprint.clone(),
+                            user_name: AGY_CRED_USER.to_string(),
+                        };
+                        return (build_status_value(&store, Some(&prev_info)), Some(conflict));
+                    }
+                }
+            }
+        }
+    }
 
     let mut dirty = false;
     if let (Some(raw), Some(info)) = (&raw_opt, &info_opt) {
@@ -315,11 +363,70 @@ pub fn reconcile_accounts_with(sh_home: &Path, cred_target: &str) -> Value {
         let _ = save_accounts_store(sh_home, &store);
     }
 
-    build_status_value(&store, info_opt.as_ref())
+    (build_status_value(&store, info_opt.as_ref()), None)
 }
 
 pub fn reconcile_accounts(sh_home: &Path) -> Value {
     reconcile_accounts_with(sh_home, AGY_CRED_TARGET)
+}
+
+pub fn reconcile_accounts_guarded(sh_home: &Path) -> (Value, Option<Value>) {
+    reconcile_accounts_guarded_with(sh_home, AGY_CRED_TARGET)
+}
+
+/// Resolve an external credential conflict by either restoring `activeId` to `cred_target`
+/// (`action == "restore"`) or keeping the external credential as active (`action == "keep"`).
+pub fn resolve_account_conflict_with(
+    sh_home: &Path,
+    cred_target: &str,
+    action: &str,
+    external_id: Option<&str>,
+) -> Result<Value, String> {
+    let mut store = load_accounts_store(sh_home);
+    match action {
+        "restore" => {
+            let active_id = store
+                .active_id
+                .clone()
+                .ok_or_else(|| "No active account profile to restore.".to_string())?;
+            let saved = read_profile_cred(&active_id).ok_or_else(|| {
+                "Saved credentials for the active profile are missing.".to_string()
+            })?;
+            let info = inspect_raw_cred(&saved)
+                .ok_or_else(|| "Saved profile credential is invalid.".to_string())?;
+            let user_name = if saved.user_name.trim().is_empty() {
+                AGY_CRED_USER
+            } else {
+                saved.user_name.as_str()
+            };
+            secrets::write_raw_cred(cred_target, user_name, &saved.bytes)?;
+            if let Some(p) = store.profiles.iter_mut().find(|p| p.id == active_id) {
+                p.last_used_at = now_epoch_ms();
+                p.fingerprint = info.fingerprint.clone();
+            }
+            save_accounts_store(sh_home, &store)?;
+            Ok(build_status_value(&store, Some(&info)))
+        }
+        "keep" => {
+            if let Some(ext_id) = external_id.filter(|s| !s.is_empty()) {
+                if let Some(prof) = store.profiles.iter_mut().find(|p| p.id == ext_id) {
+                    prof.last_used_at = now_epoch_ms();
+                    store.active_id = Some(ext_id.to_string());
+                    save_accounts_store(sh_home, &store)?;
+                    let info = inspect_active_cred(cred_target);
+                    return Ok(build_status_value(&store, info.as_ref()));
+                }
+            }
+            let raw = secrets::read_raw_cred(cred_target)
+                .ok_or_else(|| "No active Antigravity login found.".to_string())?;
+            let info = inspect_raw_cred(&raw)
+                .ok_or_else(|| "Active Antigravity credential could not be parsed.".to_string())?;
+            capture_cred_into_store(&mut store, &raw, &info, None)?;
+            save_accounts_store(sh_home, &store)?;
+            Ok(build_status_value(&store, Some(&info)))
+        }
+        _ => Err(format!("Unknown conflict resolution action: {action}")),
+    }
 }
 
 /// Save/update the currently active credential with an optional friendly label.
@@ -576,6 +683,50 @@ mod tests {
 
         // Cleanup
         secrets::delete_raw_cred(&profile_cred_target(&id_a));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn acc_guarded_reconcile_detects_external_overwrite_and_resolves() {
+        std::env::set_var("SH_TEST_MEMORY_SECRETS", "1");
+        let nonce = now_epoch_ms() + 1;
+        let home = std::env::temp_dir().join(format!("sh-acc-guard-{nonce}"));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let target = format!("test:gemini:antigravity:guard:{nonce}");
+
+        let cred_a = fake_cred("guard-alice@example.com", "TOK_A");
+        let cred_b = fake_cred("guard-bob@example.com", "TOK_B");
+
+        // Register A then B (B becomes active)
+        secrets::write_raw_cred(&target, &cred_a.user_name, &cred_a.bytes).unwrap();
+        let st_a = reconcile_accounts_with(&home, &target);
+        let id_a = st_a["activeId"].as_str().unwrap().to_string();
+
+        secrets::write_raw_cred(&target, &cred_b.user_name, &cred_b.bytes).unwrap();
+        let st_b = reconcile_accounts_with(&home, &target);
+        let id_b = st_b["activeId"].as_str().unwrap().to_string();
+
+        // Simulate external agy.exe overwriting active slot back to known profile A
+        secrets::write_raw_cred(&target, &cred_a.user_name, &cred_a.bytes).unwrap();
+        let (guarded_st, conflict) = reconcile_accounts_guarded_with(&home, &target);
+        assert_eq!(guarded_st["activeId"], id_b, "must not silently flip activeId");
+        let c = conflict.expect("must emit conflict payload");
+        assert_eq!(c["previousId"], id_b);
+        assert_eq!(c["externalId"], id_a);
+
+        // Resolve with "restore" -> restores B back into active slot
+        let restored = resolve_account_conflict_with(&home, &target, "restore", Some(&id_a)).unwrap();
+        assert_eq!(restored["activeId"], id_b);
+        assert_eq!(secrets::read_raw_cred(&target).unwrap().bytes, cred_b.bytes);
+
+        // Overwrite again, then resolve with "keep" -> adopts A
+        secrets::write_raw_cred(&target, &cred_a.user_name, &cred_a.bytes).unwrap();
+        let kept = resolve_account_conflict_with(&home, &target, "keep", Some(&id_a)).unwrap();
+        assert_eq!(kept["activeId"], id_a);
+
+        secrets::delete_raw_cred(&profile_cred_target(&id_a));
+        secrets::delete_raw_cred(&profile_cred_target(&id_b));
         let _ = fs::remove_dir_all(&home);
     }
 }

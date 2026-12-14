@@ -10,7 +10,7 @@ import {
 
 const baseCtx = {
   uiMode: 'power' as const,
-  theme: 'classic' as const,
+  theme: 'light' as const,
   hasActiveSession: true,
   activeTurnRunning: false,
   queueLength: 0,

@@ -8,8 +8,9 @@ use base64::Engine;
 use crc32fast::Hasher as Crc32;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -67,9 +68,157 @@ fn detect_binary_sample(path: &Path) -> bool {
     buf[..n].contains(&0)
 }
 
-/// Preview a local file (`FVW-01`): detects kind, caps text at 2 MB and media at 40 MB.
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn normalize_file_ref(raw: &str) -> String {
+    let mut s = raw.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`').trim().to_string();
+    if let Some(rest) = s.strip_prefix("file:///").or_else(|| s.strip_prefix("FILE:///")) {
+        s = percent_decode(rest);
+    } else if let Some(rest) = s.strip_prefix("file://").or_else(|| s.strip_prefix("FILE://")) {
+        s = percent_decode(rest);
+    }
+    if cfg!(windows) {
+        if let Some(rest) = s.strip_prefix('/') {
+            if rest.as_bytes().get(1) == Some(&b':') {
+                s = rest.to_string();
+            }
+        }
+        if s.as_bytes().get(1) == Some(&b':') {
+            s = s.replace('/', "\\");
+        }
+    }
+    s
+}
+
+/// Resolve an absolute, relative, or bare filename reference against `cwd` and `brain/<conv_id>`.
+pub fn resolve_artifact_path(
+    raw_path: &str,
+    cwd: Option<&str>,
+    conv_id: Option<&str>,
+) -> PathBuf {
+    let normalized = normalize_file_ref(raw_path);
+    if normalized.is_empty() {
+        return PathBuf::from(raw_path);
+    }
+    let direct = PathBuf::from(&normalized);
+    if direct.exists() {
+        return direct;
+    }
+
+    let rel_clean = normalized
+        .trim_start_matches(".\\")
+        .trim_start_matches("./")
+        .replace('/', "\\");
+
+    if let Some(base) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        let base_path = Path::new(base);
+        let joined = base_path.join(&rel_clean);
+        if joined.exists() {
+            return joined;
+        }
+    }
+
+    let file_name = Path::new(&rel_clean)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_string();
+
+    if let Some(cid) = conv_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if !file_name.is_empty() {
+            let brain_candidate = sessions::brain_dir().join(cid).join(&file_name);
+            if brain_candidate.exists() {
+                return brain_candidate;
+            }
+        }
+    }
+
+    if let Some(base) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        let root = PathBuf::from(base);
+        if root.is_dir() && !file_name.is_empty() {
+            let target_suffix = format!("\\{}", rel_clean.to_ascii_lowercase());
+            let target_name = file_name.to_ascii_lowercase();
+            let mut queue = VecDeque::new();
+            queue.push_back((root, 0usize));
+            let mut visited = 0usize;
+            while let Some((dir, depth)) = queue.pop_front() {
+                if depth > 5 || visited >= 4000 {
+                    break;
+                }
+                let Ok(rd) = fs::read_dir(&dir) else {
+                    continue;
+                };
+                for ent in rd.flatten() {
+                    visited += 1;
+                    if visited >= 4000 {
+                        break;
+                    }
+                    let p = ent.path();
+                    let name = ent.file_name().to_string_lossy().to_string();
+                    let low_name = name.to_ascii_lowercase();
+                    if p.is_dir() {
+                        if matches!(
+                            low_name.as_str(),
+                            ".git" | "node_modules" | "target" | ".venv" | "__pycache__" | "dist" | "build"
+                        ) {
+                            continue;
+                        }
+                        queue.push_back((p, depth + 1));
+                    } else if p.is_file() {
+                        if rel_clean.contains('\\') {
+                            let full_low = p.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+                            if full_low.ends_with(&target_suffix) {
+                                return p;
+                            }
+                        } else if low_name == target_name {
+                            return p;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    direct
+}
+
+/// Preview a local file (`FVW-01`): resolves relative/bare filenames when context is provided.
+pub fn preview_file_in_context(
+    raw_path: &str,
+    cwd: Option<&str>,
+    conv_id: Option<&str>,
+) -> Value {
+    let resolved = resolve_artifact_path(raw_path, cwd, conv_id);
+    preview_file_path(&resolved, raw_path)
+}
+
+/// Preview a local file (`FVW-01`): detects kind, caps text at 2 MB and inline images at 8 MB.
 pub fn preview_file(raw_path: &str) -> Value {
-    let path = PathBuf::from(raw_path);
+    let path = PathBuf::from(normalize_file_ref(raw_path));
+    preview_file_path(&path, raw_path)
+}
+
+fn preview_file_path(path: &Path, raw_path: &str) -> Value {
+    let path = path.to_path_buf();
     if !path.exists() {
         return json!({
             "exists": false,
@@ -150,7 +299,8 @@ pub fn preview_file(raw_path: &str) -> Value {
     };
 
     if matches!(kind, "image" | "pdf" | "video" | "audio") {
-        if size > MAX_MEDIA_PREVIEW {
+        let too_large = matches!(kind, "pdf") && size > MAX_MEDIA_PREVIEW;
+        if too_large {
             return json!({
                 "exists": true,
                 "path": path.to_string_lossy().to_string(),
@@ -164,7 +314,7 @@ pub fn preview_file(raw_path: &str) -> Value {
                 "isScript": false
             });
         }
-        // Inline data URI for images up to 8 MB; larger media points to path
+        // Inline data URI for images up to 8 MB; larger images, audio, and video stream via omega-media://
         let data_url = if kind == "image" && size <= 8 * 1024 * 1024 {
             fs::read(&path)
                 .ok()
@@ -751,6 +901,100 @@ fn collect_files_recursive(
     }
 }
 
+/// Read a media file slice for HTTP 206 Range streaming (`omega-media://` custom protocol).
+pub struct MediaSlice {
+    pub status: u16,
+    pub mime: String,
+    pub total_len: u64,
+    pub start: u64,
+    pub end: u64,
+    pub bytes: Vec<u8>,
+}
+
+pub fn read_media_range(raw_uri_path: &str, range_header: Option<&str>) -> Result<MediaSlice, (u16, String)> {
+    let trimmed = raw_uri_path.trim_start_matches('/');
+    let decoded = percent_decode(trimmed);
+    let normalized = if cfg!(windows) && decoded.as_bytes().get(1) == Some(&b':') {
+        decoded.replace('/', "\\")
+    } else {
+        decoded
+    };
+    let path = PathBuf::from(&normalized);
+    if !path.is_file() {
+        return Err((404, "File not found".to_string()));
+    }
+    let ext = ext_lower(&path);
+    let allowed = IMAGE_EXTS.contains(&ext.as_str())
+        || AUDIO_EXTS.contains(&ext.as_str())
+        || VIDEO_EXTS.contains(&ext.as_str())
+        || ext == "ts"
+        || ext == "pdf";
+    if !allowed {
+        return Err((403, "Unsupported media type".to_string()));
+    }
+    let meta = fs::metadata(&path).map_err(|e| (500, e.to_string()))?;
+    let total_len = meta.len();
+    let mime = mime_guess::from_path(&path)
+        .first_or_octet_stream()
+        .essence_str()
+        .to_string();
+
+    if total_len == 0 {
+        return Ok(MediaSlice {
+            status: 200,
+            mime,
+            total_len: 0,
+            start: 0,
+            end: 0,
+            bytes: Vec::new(),
+        });
+    }
+
+    let max_chunk: u64 = 4 * 1024 * 1024;
+    let (status, start, end) = if let Some(rh) = range_header.and_then(|s| s.strip_prefix("bytes=")) {
+        let first_range = rh.split(',').next().unwrap_or("").trim();
+        let (s_str, e_str) = first_range.split_once('-').unwrap_or((first_range, ""));
+        if s_str.is_empty() {
+            let suffix = e_str.trim().parse::<u64>().unwrap_or(0).min(total_len);
+            let start = total_len.saturating_sub(suffix);
+            let end = (total_len - 1).min(start + max_chunk - 1);
+            (206, start, end)
+        } else {
+            let start = s_str.trim().parse::<u64>().unwrap_or(0);
+            if start >= total_len {
+                return Err((416, "Range Not Satisfiable".to_string()));
+            }
+            let req_end = if e_str.trim().is_empty() {
+                (total_len - 1).min(start + max_chunk - 1)
+            } else {
+                e_str.trim().parse::<u64>().unwrap_or(total_len - 1).min(total_len - 1).min(start + max_chunk - 1)
+            };
+            (206, start, req_end.max(start))
+        }
+    } else if total_len <= 64 * 1024 * 1024 {
+        (200, 0, total_len - 1)
+    } else {
+        (206, 0, max_chunk - 1)
+    };
+
+    let len = (end - start + 1) as usize;
+    let mut f = File::open(&path).map_err(|e| (500, e.to_string()))?;
+    f.seek(SeekFrom::Start(start)).map_err(|e| (500, e.to_string()))?;
+    let mut buf = vec![0u8; len];
+    let n = f.read(&mut buf).map_err(|e| (500, e.to_string()))?;
+    buf.truncate(n);
+    let actual_end = if n == 0 { start } else { start + (n as u64) - 1 };
+
+    Ok(MediaSlice {
+        status,
+        mime,
+        total_len,
+        start,
+        end: actual_end,
+        bytes: buf,
+    })
+}
+
 pub fn reveal_in_explorer(path: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -828,6 +1072,18 @@ mod tests {
         assert_eq!(rz["kind"], "zip");
         assert!(Path::new(rz["path"].as_str().unwrap()).is_file());
         std::env::remove_var("SH_DOWNLOADS_DIR");
+
+        // Resolve nested bare filename and media Range slice
+        let media_dir = root.join("source").join("images");
+        fs::create_dir_all(&media_dir).unwrap();
+        let mp3_path = media_dir.join("song (test).mp3");
+        fs::write(&mp3_path, b"ID3-TEST-AUDIO-BYTES").unwrap();
+        let prev = preview_file_in_context("song (test).mp3", Some(&root.to_string_lossy()), None);
+        assert_eq!(prev["exists"], true);
+        assert_eq!(prev["kind"], "audio");
+        let slice = read_media_range(&format!("/{}", mp3_path.to_string_lossy()), Some("bytes=4-7")).unwrap();
+        assert_eq!(slice.status, 206);
+        assert_eq!(slice.bytes, b"TEST");
 
         let _ = fs::remove_dir_all(&root);
     }

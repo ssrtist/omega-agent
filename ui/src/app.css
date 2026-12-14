@@ -2,8 +2,7 @@
  * Rule: every colour lives inside the theme blocks below; components use var(--token) only.
  */
 
-:root,
-html[data-theme="classic"] {
+:root {
   --surface: #f7f8fa;
   --surface-2: #eceef1;
   --surface-3: #e1e4e8;
@@ -126,14 +125,10 @@ html[data-theme="classic"] {
   --warnbox-line: #f2d36b;
   --fm-sel-outline: rgba(80, 140, 230, 0.45);
 
-  --sw-classic: linear-gradient(180deg, #005a9e 0 30%, #eceef1 30% 70%, #cfe3f7 70%);
-  --sw-classic-line: #cfd3d9;
   --sw-light: linear-gradient(180deg, #ffffff 0 30%, #0f6cbd 30% 40%, #f3f3f3 40%);
   --sw-light-line: #dddddd;
   --sw-dark: linear-gradient(180deg, #16181d 0 30%, #6aa7ff 30% 40%, #252932 40%);
   --sw-dark-line: #2f3440;
-  --sw-hc: linear-gradient(180deg, #000000 0 30%, #ffff00 30% 40%, #000000 40%);
-  --sw-hc-line: #ffffff;
 
   --hl-keyword: #0000ff;
   --hl-string: #a31515;
@@ -153,6 +148,8 @@ html[data-theme="classic"] {
 
   --uz: 1;
   --sb-fs: 12.5px;
+  --brand-bg: linear-gradient(135deg, #ea580c 0%, #f59e0b 55%, #fbbf24 100%);
+  --brand-fg: #ffffff;
 }
 
 html[data-theme="light"] {
@@ -258,100 +255,6 @@ html[data-theme="dark"] {
   --radius: 5px;
 }
 
-html[data-theme="hc"] {
-  --surface: #000000;
-  --surface-2: #0b0b0b;
-  --surface-3: #1a1a1a;
-  --surface-panel: #000000;
-  --text: #ffffff;
-  --text-dim: #d6d6d6;
-  --border: #c8c8c8;
-  --accent: #8ee3ff;
-  --accent-strong: #8ee3ff;
-  --on-accent: #000000;
-  --selection: #000000;
-  --selection-border: #ffff00;
-  --hover: #1f1f1f;
-  --success: #5cf25c;
-  --warning: #ffb347;
-  --danger: #ff8a8a;
-  --live: #ffa066;
-  --surface-user: #0a1c2e;
-  --surface-code: #0f0f0f;
-  --unread: #8ee3ff;
-  --ribbon-bg: #000000;
-  --ribbon-tabs: #000000;
-  --ribbon-line: #ffffff;
-  --qat-bg: #000000;
-  --title-fg: #ffffff;
-  --grp-bg: #000000;
-  --status-bg: #000000;
-  --status-fg: #ffffff;
-  --credits-low: #ff8a8a;
-  --tabstrip: #000000;
-  --tab-fg: #d6d6d6;
-  --rb-big-ico: var(--text);
-  --rb-small-ico: var(--text);
-  --danger-text: var(--danger);
-  --term-danger: var(--danger);
-  --live-text: var(--live);
-  --conv-text: #b4b6ff;
-  --engine-warm-fg: var(--success);
-  --accent-on-tint: var(--accent);
-  --success-on-tint: var(--success);
-  --warning-on-tint: var(--warning);
-  --danger-on-tint: var(--danger);
-  --live-on-tint: var(--live);
-  --text-dim-on-tint: var(--text-dim);
-  --on-accent-strong: #000000;
-  --focus: #ffff00;
-  --focus-ring: #ffff00;
-  --selection-text: #ffff00;
-  --sel-w: 3px;
-  --disabled-opacity: 0.7;
-  --on-color: #000000;
-  --danger-fill: #ff8a8a;
-  --qat-hover: #1f1f1f;
-  --warning-strong: var(--warning);
-  --count-badge-bg: #ff8a8a;
-  --count-badge-fg: #000000;
-  --term-chip-bg: #000000;
-  --term-chip-fg: #ffffff;
-  --term-chip-line: #ffffff;
-  --shell-chip-bg: #000000;
-  --shell-chip-fg: #ffffff;
-  --shell-chip-line: #ffffff;
-  --find-bg: #ffff00;
-  --find-cur-bg: #8ee3ff;
-  --conv-accent: #b4b6ff;
-  --engine-warm: #5cf25c;
-  --tag-warn-bg: #000000;
-  --tag-warn-fg: #ff8a8a;
-  --warnbox-bg: #000000;
-  --warnbox-fg: var(--warning);
-  --warnbox-line: var(--warning);
-  --fm-sel-outline: #ffff00;
-  --hl-keyword: #8ee3ff;
-  --hl-string: #ffb347;
-  --hl-number: #5cf25c;
-  --hl-comment: #d6d6d6;
-  --hl-type: #8ee3ff;
-  --hl-function: #ffff00;
-  --hl-variable: #ffffff;
-  --hl-attr: #8ee3ff;
-  --hl-xattr: #8ee3ff;
-  --hl-tag: #8ee3ff;
-  --hl-regexp: #ff8a8a;
-  --hl-template: #ffa066;
-  --hl-addition: #5cf25c;
-  --hl-deletion: #ff8a8a;
-  --hl-punct: #d6d6d6;
-  --font: 'Segoe UI', system-ui, sans-serif;
-  --fs: 12.5px;
-  --row: 23px;
-  --radius: 0px;
-}
-
 @media (forced-colors: active) {
   :root,
   html[data-theme] {
@@ -449,9 +352,7 @@ textarea::placeholder {
   outline-offset: 1px;
 }
 
-html[data-theme="hc"] :focus-visible {
-  outline: 3px solid var(--focus-ring);
-}
+
 
 button:disabled,
 [aria-disabled="true"] {
@@ -529,20 +430,13 @@ kbd {
   }
 }
 
-html[data-motion="off"] .anim-deco,
-html[data-theme="hc"] .anim-deco {
-  animation: none !important;
-}
-
 @media (prefers-reduced-motion: reduce) {
   html[data-motion="system"] .anim-deco {
     animation: none !important;
   }
 }
 
-html[data-theme="hc"] a {
-  text-decoration: underline;
-}
+
 
 /* Syntax highlight palette (02 §4.12; tokens only, no stock highlight.js theme) */
 .hljs {

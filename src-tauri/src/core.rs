@@ -7,7 +7,9 @@ use crate::config::{
 use crate::connectors::{ConnectorRuntime, WorkTypeDef};
 use crate::engine::agy::{AgyBackend, PrintTurnArgs};
 use crate::engine::{EngineBackend, EngineResolveInfo};
-use crate::models::{effective_model, get_or_refresh_models, is_valid_agent_name, models_to_json};
+use crate::models::{
+    get_or_refresh_models, is_valid_agent_name, models_to_json, resolve_model_for_turn,
+};
 use crate::permask::PermBroker;
 use crate::sessions;
 use crate::shellperm;
@@ -293,6 +295,8 @@ impl Core {
             std::sync::atomic::AtomicU64::new(0);
         let my_gen = LOGIN_WATCH_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let sh_home = self.sh_home.clone();
+        let config_clone = self.config.clone();
+        let engine_clone = Arc::clone(&self.engine);
         let agy_path = self.engine_info.path.clone();
         let acp_pool = self.acp_pool.clone();
         let emit = std::sync::Arc::clone(&self.emit);
@@ -325,6 +329,19 @@ impl Core {
                         &quota,
                     );
                     let refreshed_status = crate::accounts::reconcile_accounts(&sh_home);
+                    let mcache = get_or_refresh_models(
+                        &sh_home,
+                        &config_clone,
+                        engine_clone.as_ref(),
+                        true,
+                    );
+                    (emit)(json!({
+                        "kind": "models",
+                        "models": mcache.models,
+                        "efforts": mcache.efforts,
+                        "at": mcache.at,
+                        "source": mcache.source
+                    }));
                     (emit)(json!({
                         "kind": "accounts-changed",
                         "status": refreshed_status,
@@ -454,8 +471,13 @@ impl Core {
         let policy_flags = self.policy_flags(&req.policy);
         let models_cache =
             get_or_refresh_models(&self.sh_home, &self.config, self.engine.as_ref(), false);
-        let (eff_model, fell_back) = effective_model(Some(&req.model), req.is_new, &models_cache);
-        if fell_back {
+        let resolved_model = resolve_model_for_turn(
+            Some(&req.model),
+            Some(&req.effort),
+            req.is_new,
+            &models_cache,
+        );
+        if resolved_model.fell_back {
             self.emit_event(json!({
                 "kind": "model-fallback",
                 "model": req.model,
@@ -483,10 +505,20 @@ impl Core {
             .get("networkRecovery")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
+        let parallel_tools = glob_now
+            .get("encourageParallelTools")
+            .and_then(|v| v.as_bool())
+            .unwrap_or_else(|| {
+                self.config
+                    .get("encourageParallelTools")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true)
+            });
         let has_item_snap = cwd.join("item.json").is_file();
         let sys_append = crate::profiles::build_engine_system_prompt_append(
             req.engine,
             net_rec,
+            parallel_tools,
             &req.ask,
             &req.policy,
             has_item_snap,
@@ -501,8 +533,8 @@ impl Core {
             cwd,
             policy: req.policy.clone(),
             policy_flags,
-            model: eff_model.unwrap_or_else(|| "auto".to_string()),
-            effort: req.effort.clone(),
+            model: resolved_model.acp_model.clone(),
+            effort: resolved_model.effort.clone(),
             agent: if is_valid_agent_name(&req.agent) {
                 req.agent.clone()
             } else {
@@ -599,8 +631,13 @@ impl Core {
         let exe = self.engine_info.path.clone();
         let policy_flags = self.policy_flags(&req.policy);
         let models_cache = get_or_refresh_models(&self.sh_home, &self.config, self.engine.as_ref(), false);
-        let (eff_model, fell_back) = effective_model(Some(&req.model), req.is_new, &models_cache);
-        if fell_back {
+        let resolved_model = resolve_model_for_turn(
+            Some(&req.model),
+            Some(&req.effort),
+            req.is_new,
+            &models_cache,
+        );
+        if resolved_model.fell_back {
             self.emit_event(json!({
                 "kind": "model-fallback",
                 "model": req.model,
@@ -614,12 +651,8 @@ impl Core {
             conversation_id: req.conversation_id.clone(),
             policy: req.policy.clone(),
             policy_flags,
-            model: eff_model,
-            effort: if req.effort.is_empty() {
-                None
-            } else {
-                Some(req.effort.clone())
-            },
+            model: resolved_model.cli_model,
+            effort: resolved_model.cli_effort,
             agent: if req.agent.is_empty() || !is_valid_agent_name(&req.agent) {
                 None
             } else {
@@ -1834,7 +1867,44 @@ impl Core {
                 let refresh = args.get("refresh").and_then(|v| v.as_bool()).unwrap_or(false);
                 Ok(self.refresh_quota_and_record(refresh))
             }
-            "accounts_list" => Ok(crate::accounts::reconcile_accounts(&self.sh_home)),
+            "accounts_list" => {
+                let (status, conflict) = crate::accounts::reconcile_accounts_guarded(&self.sh_home);
+                if let Some(c) = conflict {
+                    self.emit_event(json!({ "kind": "accounts-conflict", "conflict": c }));
+                }
+                Ok(status)
+            }
+            "account_resolve_conflict" => {
+                let action = args
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .ok_or("missing action")?;
+                let external_id = args.get("externalId").and_then(|v| v.as_str());
+                let status = crate::accounts::resolve_account_conflict_with(
+                    &self.sh_home,
+                    crate::accounts::AGY_CRED_TARGET,
+                    action,
+                    external_id,
+                )?;
+                self.acp_pool.end_all_idle();
+                crate::quota::invalidate_quota_cache(Some(&self.engine_info.path));
+                let quota = self.refresh_quota_and_record(true);
+                let mcache =
+                    get_or_refresh_models(&self.sh_home, &self.config, self.engine.as_ref(), true);
+                self.emit_event(json!({
+                    "kind": "models",
+                    "models": mcache.models,
+                    "efforts": mcache.efforts,
+                    "at": mcache.at,
+                    "source": mcache.source
+                }));
+                self.emit_event(json!({
+                    "kind": "accounts-changed",
+                    "status": status.clone(),
+                    "quota": quota.clone()
+                }));
+                Ok(json!({ "status": status, "quota": quota }))
+            }
             "account_save_current" => {
                 let label = args.get("label").and_then(|v| v.as_str());
                 let status = crate::accounts::save_current_account_with(
@@ -1854,15 +1924,26 @@ impl Core {
                     self.has_running_turns(),
                 )?;
                 self.acp_pool.end_all_idle();
+                let external_agy_pids = find_external_agy_pids(&self.acp_pool.active_pids());
                 crate::quota::invalidate_quota_cache(Some(&self.engine_info.path));
                 let quota = self.refresh_quota_and_record(true);
                 let status = crate::accounts::reconcile_accounts(&self.sh_home);
+                let mcache =
+                    get_or_refresh_models(&self.sh_home, &self.config, self.engine.as_ref(), true);
+                self.emit_event(json!({
+                    "kind": "models",
+                    "models": mcache.models,
+                    "efforts": mcache.efforts,
+                    "at": mcache.at,
+                    "source": mcache.source
+                }));
                 self.emit_event(json!({
                     "kind": "accounts-changed",
                     "status": status.clone(),
-                    "quota": quota.clone()
+                    "quota": quota.clone(),
+                    "externalAgyPids": external_agy_pids.clone()
                 }));
-                Ok(json!({ "status": status, "quota": quota }))
+                Ok(json!({ "status": status, "quota": quota, "externalAgyPids": external_agy_pids }))
             }
             "account_rename" => {
                 let id = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
@@ -1954,7 +2035,16 @@ impl Core {
                     .get("path")
                     .and_then(|v| v.as_str())
                     .ok_or("missing path")?;
-                Ok(crate::preview::preview_file(path))
+                let cwd = args.get("cwd").and_then(|v| v.as_str());
+                let sid = args.get("sessionId").and_then(|v| v.as_str());
+                let mapped_cid = sid.and_then(|s| {
+                    self.inner
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.session_conv_ids.get(s).cloned())
+                });
+                let conv_id = mapped_cid.as_deref().or(sid);
+                Ok(crate::preview::preview_file_in_context(path, cwd, conv_id))
             }
             "list_folder" => {
                 let path = args
@@ -2581,6 +2671,48 @@ fn prune_connector_temps(connectors_dir: &Path, max_age: Duration) {
         if tmp.is_dir() {
             prune_older_than(&tmp, max_age);
         }
+    }
+}
+
+/// Enumerate running `agy.exe` PIDs not managed by Omega's warm ACP pool.
+fn find_external_agy_pids(managed_pids: &[u32]) -> Vec<u32> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let Ok(out) = std::process::Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq agy.exe", "/FO", "CSV", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut pids = Vec::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if !trimmed.starts_with('"') {
+                continue;
+            }
+            let mut parts = trimmed.split(',');
+            let _name = parts.next();
+            if let Some(pid_col) = parts.next() {
+                if let Ok(pid) = pid_col.trim_matches('"').trim().parse::<u32>() {
+                    if !managed_pids.contains(&pid) {
+                        pids.push(pid);
+                    }
+                }
+            }
+        }
+        pids
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = managed_pids;
+        Vec::new()
     }
 }
 

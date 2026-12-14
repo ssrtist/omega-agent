@@ -38,11 +38,11 @@ export function formatCacheChip(
   if (!ctx || !ctx.cacheExpiresAt) return null;
   const remSec = Math.floor((ctx.cacheExpiresAt - nowMs) / 1000);
   if (remSec <= 0) {
-    return { label: '❄cold', state: 'cold' };
+    return { label: '❄ Cold', state: 'cold' };
   }
   const mins = Math.floor(remSec / 60);
   const secs = remSec % 60;
-  return { label: `⏱${mins}:${String(secs).padStart(2, '0')}`, state: 'warm' };
+  return { label: `🔥 Warm ${mins}:${String(secs).padStart(2, '0')}`, state: 'warm' };
 }
 
 export interface HintItem {

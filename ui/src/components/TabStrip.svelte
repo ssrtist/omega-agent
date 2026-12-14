@@ -141,7 +141,7 @@
       aria-pressed={store.isMaximized}
       onclick={() => store.toggleMaximize()}
     >
-      <Icon name={store.isMaximized ? 'square_multiple' : 'maximize'} size={14} />
+      <Icon name={store.isMaximized ? 'full_screen_minimize' : 'full_screen_maximize'} size={14} />
     </button>
   </div>
 

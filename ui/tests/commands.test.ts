@@ -6,7 +6,7 @@ import { APP_COMMANDS, formatCommandTooltip, getCommand, type CommandContext } f
 
 const baseCtx: CommandContext = {
   uiMode: 'simple',
-  theme: 'classic',
+  theme: 'light',
   hasActiveSession: false,
   activeTurnRunning: false,
   queueLength: 0,

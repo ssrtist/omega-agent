@@ -20,11 +20,12 @@
   };
 
   const themes: { id: ThemeName; label: string; swVar: string; lineVar: string }[] = [
-    { id: 'classic', label: 'Classic', swVar: '--sw-classic', lineVar: '--sw-classic-line' },
     { id: 'light', label: 'Light', swVar: '--sw-light', lineVar: '--sw-light-line' },
     { id: 'dark', label: 'Dark', swVar: '--sw-dark', lineVar: '--sw-dark-line' },
-    { id: 'hc', label: 'High contrast', swVar: '--sw-hc', lineVar: '--sw-hc-line' },
   ];
+
+  let topModels = $derived(store.discoveredModels.filter((m) => m.group === 'top'));
+  let moreModels = $derived(store.discoveredModels.filter((m) => m.group === 'more'));
 
   function tip(cmdId: string, fallback = ''): string {
     const c = getCommand(cmdId);
@@ -56,65 +57,11 @@
 </script>
 
 <header class="ribbon cz">
-  <!-- Quick Access Toolbar (30 px) -->
-  <div class="qat">
-    <div class="qat-brand">
-      <BrandMark size={18} />
-      <span class="qat-title">Omega Agent</span>
-    </div>
-    <div class="qat-btns">
-      <button
-        type="button"
-        class="qat-btn"
-        title={tip('session.new')}
-        aria-label="New session"
-        onclick={() => store.runCommand('session.new')}
-      >
-        <Icon name="add" size={16} />
-      </button>
-      <button
-        type="button"
-        class="qat-btn"
-        title={tip('palette.open')}
-        aria-label="Go to…"
-        onclick={() => store.runCommand('palette.open')}
-      >
-        <Icon name="search" size={16} />
-      </button>
-      <button
-        type="button"
-        class="qat-btn"
-        title={tip('session.stop')}
-        aria-label="Stop"
-        disabled={!store.commandContext.activeTurnRunning}
-        onclick={() => store.runCommand('session.stop')}
-      >
-        <Icon name="stop" size={16} />
-      </button>
-      <button
-        type="button"
-        class="qat-btn"
-        title={tip('file.settings')}
-        aria-label="Settings"
-        onclick={() => store.runCommand('file.settings')}
-      >
-        <Icon name="settings" size={16} />
-      </button>
-    </div>
-    <div class="qat-spacer"></div>
-    <button
-      type="button"
-      class="qat-btn danger"
-      title={tip('file.exit')}
-      aria-label="Exit"
-      onclick={() => store.runCommand('file.exit')}
-    >
-      <Icon name="sign_out" size={16} />
-    </button>
-  </div>
-
-  <!-- Ribbon tabs row (~25 px) -->
+  <!-- Merged Ribbon tabs + Quick Access Toolbar (32 px) -->
   <nav class="rtabs" aria-label="Ribbon tabs">
+    <div class="rtab-brand" aria-hidden="true">
+      <BrandMark size={16} />
+    </div>
     <button
       type="button"
       class="rtab file-tab"
@@ -141,6 +88,54 @@
       </button>
     {/each}
     <div class="qat-spacer"></div>
+    <div class="qat-btns">
+      <button
+        type="button"
+        class="qat-btn"
+        title={tip('session.new')}
+        aria-label="New session"
+        onclick={() => store.runCommand('session.new')}
+      >
+        <Icon name="add" size={15} />
+      </button>
+      <button
+        type="button"
+        class="qat-btn"
+        title={tip('palette.open')}
+        aria-label="Go to…"
+        onclick={() => store.runCommand('palette.open')}
+      >
+        <Icon name="search" size={15} />
+      </button>
+      <button
+        type="button"
+        class="qat-btn stop-active"
+        title={tip('session.stop')}
+        aria-label="Stop"
+        disabled={!store.commandContext.activeTurnRunning}
+        onclick={() => store.runCommand('session.stop')}
+      >
+        <Icon name="stop" size={15} />
+      </button>
+      <button
+        type="button"
+        class="qat-btn"
+        title={tip('file.settings')}
+        aria-label="Settings"
+        onclick={() => store.runCommand('file.settings')}
+      >
+        <Icon name="settings" size={15} />
+      </button>
+      <button
+        type="button"
+        class="qat-btn danger"
+        title={tip('file.exit')}
+        aria-label="Exit"
+        onclick={() => store.runCommand('file.exit')}
+      >
+        <Icon name="sign_out" size={15} />
+      </button>
+    </div>
     <button
       type="button"
       class="rtab-collapse"
@@ -196,12 +191,12 @@
           <div class="rgrp-controls">
             <button
               type="button"
-              class="rbtn big"
+              class="rbtn big stop-btn"
               title={tip('session.stop')}
               disabled={!store.commandContext.activeTurnRunning}
               onclick={() => store.runCommand('session.stop')}
             >
-              <span class="ico-big"><Icon name="stop" size={store.effectiveRibbonSimplified ? 16 : 24} /></span>
+              <span class="ico-big stop-ico"><Icon name="stop" size={store.effectiveRibbonSimplified ? 16 : 24} /></span>
               <span>Stop</span>
             </button>
             <div class="rcol">
@@ -330,12 +325,28 @@
             <div class="rcol">
               <label class="rmodel">
                 <Icon name="bot" size={14} />
-                <select bind:value={store.selectedModel} aria-label="Model">
-                  <option value="auto">Auto (default)</option>
-                  <optgroup label="More models">
-                    <option value="gemini-4-neon-high">Gemini 4 Neon (High)</option>
-                    <option value="gemini-4-hydrogen-low">Gemini 4 Hydrogen (Low)</option>
-                  </optgroup>
+                <select
+                  value={store.selectedModel}
+                  aria-label="Model"
+                  onchange={(e) => {
+                    const val = (e.target as HTMLSelectElement).value;
+                    const picked = store.discoveredModels.find((m) => m.id === val);
+                    store.selectedModel = val;
+                    if (!picked?.efforts?.length || (store.selectedEffort && !picked.efforts.includes(store.selectedEffort))) {
+                      store.selectedEffort = '';
+                    }
+                  }}
+                >
+                  {#each topModels as m}
+                    <option value={m.id}>{m.label}</option>
+                  {/each}
+                  {#if moreModels.length > 0}
+                    <optgroup label="More models">
+                      {#each moreModels as m}
+                        <option value={m.id}>{m.label}</option>
+                      {/each}
+                    </optgroup>
+                  {/if}
                 </select>
               </label>
             </div>
@@ -616,47 +627,36 @@
     background: var(--ribbon-bg);
     user-select: none;
   }
-  .qat {
-    height: 30px;
-    display: flex;
+  .rtab-brand {
+    display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 0 8px;
-    background: var(--qat-bg);
-    color: var(--title-fg);
-  }
-  .qat-brand {
-    display: flex;
-    align-items: center;
-    gap: 6px;
     margin-right: 6px;
-  }
-  .qat-title {
-    font-weight: 600;
-    font-size: 12.5px;
-  }
-  :global(html[data-theme="light"]) .qat-title {
-    color: var(--acc);
+    margin-bottom: 4px;
   }
   .qat-btns {
     display: flex;
     align-items: center;
     gap: 2px;
+    margin-bottom: 3px;
   }
   .qat-spacer {
     flex: 1;
   }
   .qat-btn {
-    width: 26px;
+    width: 24px;
     height: 24px;
     border: 0;
     border-radius: 3px;
     background: transparent;
-    color: inherit;
+    color: var(--fg);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
+  }
+  .qat-btn.stop-active:not(:disabled),
+  .rbtn.stop-btn:not(:disabled) .stop-ico {
+    color: var(--danger);
   }
   .qat-btn:hover:not(:disabled) {
     background: var(--qat-hover);
@@ -666,36 +666,27 @@
     color: var(--on-color);
   }
   .rtabs {
-    height: 25px;
+    height: 32px;
     display: flex;
     align-items: flex-end;
     gap: 2px;
-    padding: 0 6px;
+    padding: 0 8px;
     background: var(--ribbon-tabs);
     border-bottom: 1px solid var(--ribbon-line);
   }
   .rtab {
-    height: 23px;
+    height: 25px;
     padding: 0 11px;
     border: 0;
     background: transparent;
-    color: var(--title-fg);
+    color: var(--fg);
     cursor: pointer;
     font-size: 12px;
     border-bottom: 2px solid transparent;
   }
-  :global(html[data-theme="light"]) .rtab,
-  :global(html[data-theme="dark"]) .rtab,
-  :global(html[data-theme="hc"]) .rtab {
-    color: var(--fg);
-  }
   .rtab.file-tab {
     font-weight: 600;
     color: var(--acc);
-  }
-  :global(html[data-theme="classic"]) .rtab.file-tab {
-    background: var(--acc);
-    color: var(--on-accent);
   }
   :global(html[data-theme="light"]) .rtab.file-tab {
     color: var(--fg);
@@ -705,27 +696,17 @@
     font-weight: 600;
     border-bottom-color: var(--acc);
   }
-  :global(html[data-theme="classic"]) .rtab.active {
-    background: var(--ribbon-bg);
-    color: var(--fg);
-    border-bottom-color: var(--ribbon-bg);
-  }
   .rtab-collapse {
     width: 22px;
-    height: 20px;
+    height: 22px;
     border: 0;
     background: transparent;
-    color: var(--title-fg);
+    color: var(--dim);
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    margin-bottom: 2px;
-  }
-  :global(html[data-theme="light"]) .rtab-collapse,
-  :global(html[data-theme="dark"]) .rtab-collapse,
-  :global(html[data-theme="hc"]) .rtab-collapse {
-    color: var(--dim);
+    margin-bottom: 4px;
   }
   .rbody {
     height: 90px;

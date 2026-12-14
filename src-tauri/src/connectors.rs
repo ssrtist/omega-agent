@@ -547,7 +547,9 @@ fn expand_one_str_checked(
             out.push('}');
             i += 2;
         } else {
-            let ch = s[i..].chars().next().unwrap();
+            let Some(ch) = s[i..].chars().next() else {
+                break;
+            };
             out.push(ch);
             i += ch.len_utf8();
         }
@@ -1265,7 +1267,7 @@ impl ConnectorRuntime {
 
         // CT-05: single-flight join
         let (slot, is_leader) = {
-            let mut inf = self.inflight.lock().unwrap();
+            let mut inf = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = inf.get(&key) {
                 (Arc::clone(existing), false)
             } else {
@@ -1279,9 +1281,9 @@ impl ConnectorRuntime {
         };
 
         if !is_leader {
-            let mut g = slot.done.lock().unwrap();
+            let mut g = slot.done.lock().unwrap_or_else(|e| e.into_inner());
             while g.is_none() {
-                g = slot.cv.wait(g).unwrap();
+                g = slot.cv.wait(g).unwrap_or_else(|e| e.into_inner());
             }
             let mut res = g.clone().unwrap_or_else(|| {
                 make_err("internal", "The read failed (internal error).", true, None)
@@ -1313,7 +1315,7 @@ impl ConnectorRuntime {
             inf.remove(&key);
         }
         {
-            let mut g = slot.done.lock().unwrap();
+            let mut g = slot.done.lock().unwrap_or_else(|e| e.into_inner());
             *g = Some(result.clone());
             slot.cv.notify_all();
         }
@@ -1863,8 +1865,16 @@ fn spawn_with_job_and_budget(
         j as usize
     };
 
-    let mut out_pipe = child.stdout.take().unwrap();
-    let mut err_pipe = child.stderr.take().unwrap();
+    let Some(mut out_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(("internal", "Failed to capture connector stdout.".into()));
+    };
+    let Some(mut err_pipe) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(("internal", "Failed to capture connector stderr.".into()));
+    };
     let too_large = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let tl_c = Arc::clone(&too_large);
 

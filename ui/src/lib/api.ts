@@ -1,4 +1,4 @@
-import { Channel, invoke } from '@tauri-apps/api/core';
+import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
@@ -9,6 +9,11 @@ export interface ShEvent {
 
 export function isTauriEnv(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export function mediaSrc(filePath: string): string {
+  if (!filePath || !isTauriEnv()) return '';
+  return convertFileSrc(filePath, 'omega-media');
 }
 
 export async function call<T = unknown>(
@@ -227,9 +232,23 @@ function mockCall<T>(cmd: string, _args: Record<string, unknown>): T {
     case 'models_list':
       return {
         models: [
-          { id: 'auto', label: 'Auto (default)', group: 'top', price: '' },
-          { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', group: 'top', price: 'hi' },
-          { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)', group: 'top', price: 'low' },
+          { id: 'auto', label: 'Auto (default)', group: 'top', price: '', efforts: [], defaultEffort: '' },
+          {
+            id: 'gemini-4-neon',
+            label: 'Gemini 4 Neon',
+            group: 'top',
+            price: 'hi',
+            efforts: ['low', 'medium', 'high', 'xhigh'],
+            defaultEffort: 'high',
+          },
+          {
+            id: 'gemini-4-hydrogen',
+            label: 'Gemini 4 Hydrogen',
+            group: 'top',
+            price: 'low',
+            efforts: ['low', 'medium', 'high', 'xhigh'],
+            defaultEffort: 'high',
+          },
         ],
         efforts: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
         source: 'mock',

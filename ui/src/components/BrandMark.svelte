@@ -18,9 +18,9 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    border-radius: 3px;
-    background: var(--acc);
-    color: var(--on-accent);
+    border-radius: 4px;
+    background: var(--brand-bg);
+    color: var(--brand-fg);
     font-weight: 600;
     line-height: 1;
     letter-spacing: -0.02em;

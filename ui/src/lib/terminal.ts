@@ -35,16 +35,7 @@ export const POWERSHELL5_THEME: ITheme = {
   foreground: '#EEEDF0',
 };
 
-/** TRM-03: High-contrast palette. */
-export const HC_TERMINAL_THEME: ITheme = {
-  ...CAMPBELL_THEME,
-  background: '#000000',
-  foreground: '#FFFFFF',
-  cursor: '#FFFF00',
-};
-
-export function pickTerminalTheme(shell: string, appTheme: string): ITheme {
-  if (appTheme === 'hc') return HC_TERMINAL_THEME;
+export function pickTerminalTheme(shell: string, _appTheme: string): ITheme {
   if (shell.toLowerCase() === 'powershell') return POWERSHELL5_THEME;
   return CAMPBELL_THEME;
 }

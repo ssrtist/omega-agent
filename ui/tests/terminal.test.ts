@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { filterRestorableTabs } from '../src/lib/tabs.ts';
 import {
   CAMPBELL_THEME,
-  HC_TERMINAL_THEME,
   POWERSHELL5_THEME,
   buildTerminalChatPrompt,
   parseOsc52Clipboard,
@@ -15,7 +14,6 @@ import {
 test('TRM-03 / TRM-05: terminal palettes follow shell default and OSC 52 refuses reads', () => {
   assert.equal(pickTerminalTheme('pwsh', 'light').background, CAMPBELL_THEME.background);
   assert.equal(pickTerminalTheme('powershell', 'dark').background, POWERSHELL5_THEME.background);
-  assert.equal(pickTerminalTheme('pwsh', 'hc').background, HC_TERMINAL_THEME.background);
 
   const b64 = Buffer.from('hello clipboard', 'utf8').toString('base64');
   assert.equal(parseOsc52Clipboard(`c;${b64}`), 'hello clipboard');

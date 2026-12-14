@@ -26,6 +26,15 @@
   let editingQueueText = $state('');
   let listeningVoice = $state(false);
 
+  let prevTabId = tab.id;
+  $effect(() => {
+    if (tab.id !== prevTabId) {
+      prevTabId = tab.id;
+      histIndex = -1;
+      savedDraft = '';
+    }
+  });
+
   const SLASH_CMDS = [
     { cmd: '/agent', desc: 'Set custom agent for next turns' },
     { cmd: '/agents', desc: 'Open Custom agents view' },
@@ -63,12 +72,38 @@
 
   let topModels = $derived(store.discoveredModels.filter((m) => m.group === 'top'));
   let moreModels = $derived(store.discoveredModels.filter((m) => m.group === 'more'));
+  let activeModelId = $derived(tab.kind === 'draft' && draft ? draft.model : store.selectedModel);
+  let activeEffortVal = $derived(tab.kind === 'draft' && draft ? draft.effort : store.selectedEffort);
+  let activeModelObj = $derived(store.discoveredModels.find((m) => m.id === activeModelId) ?? null);
+  let availableEfforts = $derived(activeModelObj?.efforts ?? []);
+
+  function onModelChange(val: string) {
+    const picked = store.discoveredModels.find((m) => m.id === val);
+    const nextEffList = picked?.efforts ?? [];
+    const curEff = activeEffortVal;
+    const nextEff =
+      nextEffList.length === 0
+        ? ''
+        : curEff && nextEffList.includes(curEff)
+          ? curEff
+          : '';
+    store.selectedModel = val;
+    store.selectedEffort = nextEff;
+    if (tab.kind === 'draft' && draft) {
+      store.draftSettings = {
+        ...store.draftSettings,
+        [tab.id]: { ...draft, model: val, effort: nextEff },
+      };
+    }
+    focusBox();
+  }
 
   function focusBox() {
     requestAnimationFrame(() => textareaEl?.focus());
   }
 
   function onInput() {
+    if (histIndex >= 0) histIndex = -1;
     if (tab.kind === 'draft' && text.trim().length > 0 && !tab.edited) {
       store.tabs = store.tabs.map((t) => (t.id === tab.id ? { ...t, edited: true } : t));
     }
@@ -172,24 +207,29 @@
       }
     }
 
-    // CMP-02: Up/Down prompt history on first/last line
+    // CMP-02: Up/Down prompt history on first/last line (or while actively stepping through history)
     const hist = store.promptHistory[tab.id] ?? [];
-    if (e.key === 'ArrowUp' && !e.shiftKey && !e.ctrlKey && textareaEl && hist.length > 0) {
+    if (e.key === 'ArrowUp' && !e.shiftKey && !e.ctrlKey && !e.altKey && textareaEl && hist.length > 0) {
       const beforeCaret = text.slice(0, textareaEl.selectionStart);
-      if (!beforeCaret.includes('\n')) {
+      const steppingHistory = histIndex >= 0 && text === hist[histIndex];
+      if (steppingHistory || !beforeCaret.includes('\n')) {
         e.preventDefault();
         if (histIndex === -1) savedDraft = text;
         histIndex = Math.min(hist.length - 1, histIndex + 1);
         text = hist[histIndex];
+        requestAnimationFrame(() => textareaEl?.setSelectionRange(0, 0));
         return;
       }
     }
-    if (e.key === 'ArrowDown' && !e.shiftKey && !e.ctrlKey && histIndex >= 0 && textareaEl) {
+    if (e.key === 'ArrowDown' && !e.shiftKey && !e.ctrlKey && !e.altKey && histIndex >= 0 && textareaEl) {
       const afterCaret = text.slice(textareaEl.selectionEnd);
-      if (!afterCaret.includes('\n')) {
+      const steppingHistory = text === hist[histIndex];
+      if (steppingHistory || !afterCaret.includes('\n')) {
         e.preventDefault();
         histIndex -= 1;
         text = histIndex < 0 ? savedDraft : hist[histIndex];
+        const nextLen = text.length;
+        requestAnimationFrame(() => textareaEl?.setSelectionRange(nextLen, nextLen));
         return;
       }
     }
@@ -691,36 +731,31 @@
     <label class="ctrl-item">
       <span class="ctrl-cap">Model</span>
       <select
+        class="model-select"
         aria-label="Model"
-        value={tab.kind === 'draft' && draft ? draft.model : store.selectedModel}
-        onchange={(e) => {
-          const val = (e.target as HTMLSelectElement).value;
-          store.selectedModel = val;
-          if (tab.kind === 'draft' && draft) {
-            store.draftSettings = { ...store.draftSettings, [tab.id]: { ...draft, model: val } };
-          }
-          focusBox();
-        }}
+        title={activeModelObj?.label || activeModelId}
+        value={activeModelId}
+        onchange={(e) => onModelChange((e.target as HTMLSelectElement).value)}
       >
         {#each topModels as m}
-          <option value={m.id}>{m.label}{m.price ? ` · ${m.price}` : ''}</option>
+          <option value={m.id}>{m.label}</option>
         {/each}
         {#if moreModels.length > 0}
           <optgroup label="More models">
             {#each moreModels as m}
-              <option value={m.id}>{m.label}{m.price ? ` · ${m.price}` : ''}</option>
+              <option value={m.id}>{m.label}</option>
             {/each}
           </optgroup>
         {/if}
       </select>
     </label>
 
-    {#if store.uiMode === 'power' || store.selectedEffort !== ''}
+    {#if availableEfforts.length > 0 || activeEffortVal !== ''}
       <label class="ctrl-item">
         <span class="ctrl-cap">Effort</span>
         <select
           aria-label="Effort"
-          value={tab.kind === 'draft' && draft ? draft.effort : store.selectedEffort}
+          value={activeEffortVal}
           onchange={(e) => {
             const val = (e.target as HTMLSelectElement).value;
             store.selectedEffort = val;
@@ -730,8 +765,10 @@
             focusBox();
           }}
         >
-          <option value="">Model default</option>
-          {#each store.efforts as ef}
+          <option value="">
+            {activeModelObj?.defaultEffort ? `Default (${activeModelObj.defaultEffort})` : 'Model default'}
+          </option>
+          {#each (availableEfforts.length > 0 ? availableEfforts : store.efforts) as ef}
             <option value={ef}>{ef}</option>
           {/each}
         </select>
@@ -1055,12 +1092,15 @@
   }
   .ctrl-item select {
     height: 24px;
-    max-width: 155px;
+    max-width: 180px;
     padding: 0 6px;
     border: 1px solid var(--line);
     border-radius: var(--radius);
     background: var(--bg);
     font-size: 11.5px;
+  }
+  .ctrl-item select.model-select {
+    max-width: 260px;
   }
   .mic-btn {
     width: 24px;

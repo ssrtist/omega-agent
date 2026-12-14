@@ -1,6 +1,6 @@
 import add from '@fluentui/svg-icons/icons/add_20_regular.svg?raw';
 import search from '@fluentui/svg-icons/icons/search_20_regular.svg?raw';
-import stop from '@fluentui/svg-icons/icons/stop_20_regular.svg?raw';
+import stop from '@fluentui/svg-icons/icons/stop_20_filled.svg?raw';
 import send from '@fluentui/svg-icons/icons/send_20_regular.svg?raw';
 import arrow_sync from '@fluentui/svg-icons/icons/arrow_sync_20_regular.svg?raw';
 import window_new from '@fluentui/svg-icons/icons/window_new_20_regular.svg?raw';
@@ -24,6 +24,8 @@ import color from '@fluentui/svg-icons/icons/color_20_regular.svg?raw';
 import eye from '@fluentui/svg-icons/icons/eye_20_regular.svg?raw';
 import panel_left from '@fluentui/svg-icons/icons/panel_left_20_regular.svg?raw';
 import panel_right from '@fluentui/svg-icons/icons/panel_right_20_regular.svg?raw';
+import full_screen_maximize from '@fluentui/svg-icons/icons/full_screen_maximize_20_regular.svg?raw';
+import full_screen_minimize from '@fluentui/svg-icons/icons/full_screen_minimize_20_regular.svg?raw';
 import maximize from '@fluentui/svg-icons/icons/maximize_20_regular.svg?raw';
 import chat from '@fluentui/svg-icons/icons/chat_20_regular.svg?raw';
 import square_multiple from '@fluentui/svg-icons/icons/square_multiple_20_regular.svg?raw';
@@ -132,6 +134,8 @@ export const ICONS: Record<string, string> = {
   eye,
   panel_left,
   panel_right,
+  full_screen_maximize,
+  full_screen_minimize,
   maximize,
   chat,
   square_multiple,

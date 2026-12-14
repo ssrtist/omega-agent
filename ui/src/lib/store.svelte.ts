@@ -50,6 +50,8 @@ import {
   exportConversationMarkdown,
   foldEvents,
   formatPromptWithChips,
+  normalizeModelAndEffort,
+  stripAttachedHeaderForDisplay,
   type AccountProfile,
   type AccountStatus,
   type ContextChip,
@@ -86,7 +88,7 @@ import {
   type WorkSectionState,
 } from './work.ts';
 
-export type ThemeName = 'classic' | 'light' | 'dark' | 'hc';
+export type ThemeName = 'light' | 'dark';
 export type DensityMode = 'comfortable' | 'compact';
 export type MotionMode = 'system' | 'on' | 'off';
 export type RibbonTab = 'home' | 'session' | 'automate' | 'view' | 'help';
@@ -225,7 +227,8 @@ class AppStore {
   efforts = $state<string[]>(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
   // Appearance & chrome (global.json)
-  theme = $state<ThemeName>('classic');
+  theme = $state<ThemeName>('light');
+  encourageParallelTools = $state(true);
   zoom = $state(1.0);
   density = $state<DensityMode>('comfortable');
   animations = $state<MotionMode>('on');
@@ -276,6 +279,15 @@ class AppStore {
   shellBlocks = $state<Record<string, ShellBlock[]>>({});
   promptHistory = $state<Record<string, string[]>>({});
   composerChips = $state<Record<string, ContextChip[]>>({});
+  composerDrafts = $state<Record<string, string>>({});
+  accountConflict = $state<{
+    previousId: string;
+    previousEmail: string;
+    previousLabel: string;
+    externalId: string;
+    externalEmail: string;
+    externalLabel: string;
+  } | null>(null);
   draftSettings = $state<
     Record<
       string,
@@ -494,6 +506,13 @@ class AppStore {
 
       if (Array.isArray(modelsRes?.models) && modelsRes.models.length > 0) {
         this.discoveredModels = modelsRes.models;
+        const norm = normalizeModelAndEffort(
+          this.selectedModel,
+          this.selectedEffort,
+          this.discoveredModels,
+        );
+        this.selectedModel = norm.model;
+        this.selectedEffort = norm.effort;
       }
       if (Array.isArray(modelsRes?.efforts) && modelsRes.efforts.length > 0) {
         this.efforts = modelsRes.efforts;
@@ -507,8 +526,13 @@ class AppStore {
 
       // Restore global state
       const th = glob.theme;
-      if (th === 'classic' || th === 'light' || th === 'dark' || th === 'hc') {
+      if (th === 'light' || th === 'dark') {
         this.theme = th;
+      } else if (th === 'classic' || th === 'hc') {
+        this.theme = 'light';
+      }
+      if (typeof glob.encourageParallelTools === 'boolean') {
+        this.encourageParallelTools = glob.encourageParallelTools;
       }
       if (typeof glob.zoom === 'number') this.zoom = glob.zoom;
       if (glob.density === 'compact' || glob.density === 'comfortable') {
@@ -816,11 +840,45 @@ class AppStore {
       case 'models': {
         if (Array.isArray(ev.models)) {
           this.discoveredModels = ev.models as ModelOption[];
+          const norm = normalizeModelAndEffort(
+            this.selectedModel,
+            this.selectedEffort,
+            this.discoveredModels,
+          );
+          this.selectedModel = norm.model;
+          this.selectedEffort = norm.effort;
         }
         break;
       }
       case 'model-fallback': {
         this.showToast(`Model "${String(ev.model ?? '')}" is unavailable; using Auto.`, 'warn');
+        break;
+      }
+      case 'accounts-conflict': {
+        const c = ev.conflict as {
+          previousId?: string;
+          previousEmail?: string;
+          previousLabel?: string;
+          externalId?: string;
+          externalEmail?: string;
+          externalLabel?: string;
+        } | undefined;
+        if (c?.previousId && c?.externalId) {
+          this.accountConflict = {
+            previousId: c.previousId,
+            previousEmail: c.previousEmail ?? c.previousId,
+            previousLabel: c.previousLabel ?? c.previousEmail ?? c.previousId,
+            externalId: c.externalId,
+            externalEmail: c.externalEmail ?? c.externalId,
+            externalLabel: c.externalLabel ?? c.externalEmail ?? c.externalId,
+          };
+          this.showToast(
+            `Active credential changed externally from ${this.accountConflict.previousLabel} to ${this.accountConflict.externalLabel}.`,
+            'warn',
+            'Restore',
+            () => void this.resolveAccountConflict('restore'),
+          );
+        }
         break;
       }
       case 'accounts-changed': {
@@ -1056,11 +1114,12 @@ class AppStore {
     ]);
 
     const prev = this.ensureConv(id);
+    const loadedEvents = evRes.events.length > 0 ? evRes.events : prev.events;
     this.conversations = {
       ...this.conversations,
       [id]: {
         ...prev,
-        events: evRes.events.length > 0 ? evRes.events : prev.events,
+        events: loadedEvents,
         offset: evRes.offset,
         start: evRes.start,
         size: evRes.size,
@@ -1072,16 +1131,58 @@ class AppStore {
       this.shellBlocks = { ...this.shellBlocks, [id]: blkRes };
     }
 
+    // CMP-02: Seed Up/Down prompt history from loaded user messages if not yet populated
+    if (!(this.promptHistory[id]?.length)) {
+      const seeded: string[] = [];
+      for (let i = loadedEvents.length - 1; i >= 0; i--) {
+        const ev = loadedEvents[i];
+        if (ev.type !== 'user.message') continue;
+        const clean = stripAttachedHeaderForDisplay(String(ev.data?.content ?? '')).trim();
+        if (clean && !seeded.includes(clean)) {
+          seeded.push(clean);
+          if (seeded.length >= 50) break;
+        }
+      }
+      if (seeded.length > 0) {
+        this.promptHistory = { ...this.promptHistory, [id]: seeded };
+      }
+    }
+
     const meta = this.sessionMeta[id];
     if (meta?.policy) this.selectedPolicy = meta.policy;
-    if (meta?.model) this.selectedModel = meta.model;
-    this.selectedEffort = meta?.effort ?? '';
+    const norm = normalizeModelAndEffort(
+      meta?.model || this.selectedModel,
+      meta?.effort ?? '',
+      this.discoveredModels,
+    );
+    if (meta?.model) this.selectedModel = norm.model;
+    this.selectedEffort = meta?.model ? norm.effort : (meta?.effort ?? '');
     this.selectedAgent = meta?.agent ?? '';
+  }
+
+  setComposerDraft(tabId: string, text: string): void {
+    if (!tabId) return;
+    if (this.composerDrafts[tabId] === text) return;
+    if (!text) {
+      const next = { ...this.composerDrafts };
+      delete next[tabId];
+      this.composerDrafts = next;
+    } else {
+      this.composerDrafts = { ...this.composerDrafts, [tabId]: text };
+    }
   }
 
   async sendFromComposer(tabId: string, rawText: string, mode: 'send' | 'steer' = 'send'): Promise<void> {
     const trimmed = rawText.trim();
     if (!trimmed) return;
+    this.setComposerDraft(tabId, '');
+
+    // Save prompt history (CMP-02) including `!` PowerShell commands
+    const hist = this.promptHistory[tabId] ?? [];
+    this.promptHistory = {
+      ...this.promptHistory,
+      [tabId]: [rawText, ...hist.filter((h) => h !== rawText)].slice(0, 50),
+    };
 
     // CMP-09: Leading `!` runs PowerShell block directly; `\!` escapes literal `!`
     if (trimmed.startsWith('!')) {
@@ -1090,13 +1191,6 @@ class AppStore {
       return;
     }
     const promptBody = trimmed.startsWith('\\!') ? trimmed.slice(1) : trimmed;
-
-    // Save prompt history (CMP-02)
-    const hist = this.promptHistory[tabId] ?? [];
-    this.promptHistory = {
-      ...this.promptHistory,
-      [tabId]: [rawText, ...hist.filter((h) => h !== rawText)].slice(0, 50),
-    };
 
     const chips = this.composerChips[tabId] ?? [];
     const finalPrompt = formatPromptWithChips(promptBody, chips);
@@ -1169,6 +1263,7 @@ class AppStore {
 
       if (isDraft) {
         const draftBlocks = this.shellBlocks[tabId] ?? [];
+        const draftHist = this.promptHistory[tabId] ?? [];
         this.tabs = this.tabs.map((t) =>
           t.id === tabId
             ? {
@@ -1184,6 +1279,13 @@ class AppStore {
         if (this.activeTabId === tabId) this.activeTabId = realId;
         if (draftBlocks.length > 0) {
           this.shellBlocks = { ...this.shellBlocks, [realId]: draftBlocks };
+        }
+        if (draftHist.length > 0) {
+          const prevReal = this.promptHistory[realId] ?? [];
+          this.promptHistory = {
+            ...this.promptHistory,
+            [realId]: [...draftHist, ...prevReal.filter((h) => !draftHist.includes(h))].slice(0, 50),
+          };
         }
       }
 
@@ -1457,13 +1559,53 @@ class AppStore {
           low?: boolean;
           entries?: QuotaBucketInfo[];
         };
+        externalAgyPids?: number[];
       }>('account_switch', { id });
       if (res?.status) this.applyAccountStatus(res.status);
       if (res?.quota) this.applyQuotaPayload(res.quota);
+      this.accountConflict = null;
       const label = this.accountLabel || this.accountLogin || id;
-      this.showToast(`Switched active account to ${label}.`, 'ok');
+      const extPids = Array.isArray(res?.externalAgyPids) ? res.externalAgyPids : [];
+      if (extPids.length > 0) {
+        this.showToast(
+          `Switched to ${label}, but external agy.exe (PID ${extPids.join(', ')}) is running and may overwrite this account on token refresh.`,
+          'warn',
+        );
+      } else {
+        this.showToast(`Switched active account to ${label}.`, 'ok');
+      }
     } catch (e) {
       this.showToast(`Could not switch account: ${String(e)}`, 'error');
+    } finally {
+      this.accountBusy = false;
+    }
+  }
+
+  async resolveAccountConflict(action: 'restore' | 'keep'): Promise<void> {
+    if (this.accountBusy || !this.accountConflict) return;
+    this.accountBusy = true;
+    const conflict = this.accountConflict;
+    try {
+      const res = await call<{
+        status?: AccountStatus;
+        quota?: {
+          available?: boolean;
+          summary?: string | null;
+          low?: boolean;
+          entries?: QuotaBucketInfo[];
+        };
+      }>('account_resolve_conflict', { action, externalId: conflict.externalId });
+      if (res?.status) this.applyAccountStatus(res.status);
+      if (res?.quota) this.applyQuotaPayload(res.quota);
+      this.accountConflict = null;
+      this.showToast(
+        action === 'restore'
+          ? `Restored active account to ${conflict.previousLabel}.`
+          : `Kept active account as ${conflict.externalLabel}.`,
+        'ok',
+      );
+    } catch (e) {
+      this.showToast(`Could not resolve account conflict: ${String(e)}`, 'error');
     } finally {
       this.accountBusy = false;
     }
@@ -1741,7 +1883,10 @@ class AppStore {
   async syncTurnArtifacts(sid: string): Promise<void> {
     const conv = this.conversations[sid];
     const label = this.tabs.find((t) => t.id === sid)?.title ?? 'Session';
-    const fromChat = conv ? extractTurnArtifacts(conv.events, label) : [];
+    const cwd = this.sessionMeta[sid]?.cwd || this.workspace;
+    const fromChat = conv
+      ? extractTurnArtifacts(conv.events, label).map((a) => ({ ...a, cwd, sessionId: sid }))
+      : [];
     const cid = this.sessionMeta[sid]?.conversationId || sid;
     const fromBrainRaw = await call<{ kind: string; label: string; value: string; origin: string }[]>(
       'list_brain_artifacts',
@@ -1754,6 +1899,8 @@ class AppStore {
           label: b.label,
           value: b.value,
           origin: b.origin || 'Antigravity artifact',
+          cwd,
+          sessionId: sid,
         }))
       : [];
     const merged: ArtifactEntry[] = [];
@@ -1774,7 +1921,7 @@ class AppStore {
     }
   }
 
-  openLink(href: string, label?: string, cwd?: string): void {
+  openLink(href: string, label?: string, cwd?: string, sessionId?: string): void {
     const cls = classifyLink(href, cwd || this.workspace);
     if (cls.kind === 'url') {
       this.openArtifact({
@@ -1792,6 +1939,8 @@ class AppStore {
         label: label || base,
         value: cls.target,
         origin: 'Link from conversation',
+        cwd: cwd || this.workspace,
+        sessionId,
       });
       return;
     }
@@ -2905,7 +3054,23 @@ class AppStore {
     this.doCloseTab(id);
   }
 
+  async resumeInTui(tabId: string): Promise<void> {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab || tab.kind !== 'session') return;
+    const meta = this.sessionMeta[tabId];
+    const convId = meta?.conversationId || tabId;
+    const cwd = meta?.cwd || this.workspace || this.defaultCwd;
+    if (tab.running) {
+      this.showToast('Wait for the running turn to finish or stop it before resuming in TUI.', 'warn');
+      return;
+    }
+    await call('acp_close', { id: tabId }).catch(() => {});
+    this.acpWarmIds = this.acpWarmIds.filter((w) => w !== tabId);
+    this.openTerminalTab('resume', cwd, convId, `TUI: ${tab.title}`);
+  }
+
   private doCloseTab(id: string): void {
+    this.setComposerDraft(id, '');
     const idx = this.tabs.findIndex((t) => t.id === id);
     if (idx < 0) return;
     const [removed] = this.tabs.splice(idx, 1);
@@ -3216,17 +3381,11 @@ class AppStore {
           this.showToast('Session ID copied.', 'ok');
         }
         break;
-      case 'view.theme.classic':
-        await this.setTheme('classic');
-        break;
       case 'view.theme.light':
         await this.setTheme('light');
         break;
       case 'view.theme.dark':
         await this.setTheme('dark');
-        break;
-      case 'view.theme.hc':
-        await this.setTheme('hc');
         break;
       case 'layout.left_pane':
         this.toggleLeftPane();
@@ -3441,6 +3600,7 @@ class AppStore {
       ribbonCollapsed: this.ribbonCollapsed,
       uiMode: this.uiMode,
       autoRead: this.autoRead,
+      encourageParallelTools: this.encourageParallelTools,
       instructions: this.instructions,
       viewDefaults: { ...this.viewDefaults },
     };

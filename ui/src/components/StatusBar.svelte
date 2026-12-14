@@ -1,7 +1,34 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { buildAttentionSummary } from '../lib/statusbar.ts';
   import { store } from '../lib/store.svelte.ts';
   import Icon from './Icon.svelte';
+
+  let accMenuEl: HTMLDivElement | undefined = $state();
+
+  $effect(() => {
+    if (store.accountMenuOpen) {
+      tick().then(() => {
+        const first = accMenuEl?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+        first?.focus();
+      });
+    }
+  });
+
+  function onAccountMenuKeyDown(e: KeyboardEvent) {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+    const items = Array.from(
+      accMenuEl?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [],
+    );
+    if (items.length === 0) return;
+    e.preventDefault();
+    const curIdx = items.findIndex((el) => el === document.activeElement);
+    let next = 0;
+    if (e.key === 'ArrowDown') next = curIdx < 0 ? 0 : (curIdx + 1) % items.length;
+    else if (e.key === 'ArrowUp') next = curIdx < 0 ? items.length - 1 : (curIdx - 1 + items.length) % items.length;
+    else if (e.key === 'End') next = items.length - 1;
+    items[next]?.focus();
+  }
 
   let attention = $derived(
     buildAttentionSummary({
@@ -141,7 +168,7 @@
       role="presentation"
       onclick={() => (store.accountMenuOpen = false)}
     ></div>
-    <div class="acc-menu" role="menu" aria-label="Account menu">
+    <div bind:this={accMenuEl} class="acc-menu" role="menu" aria-label="Account menu" tabindex="-1" onkeydown={onAccountMenuKeyDown}>
       <div class="acc-head">
         {store.accountLogin
           ? `Signed in as ${store.accountLogin}`

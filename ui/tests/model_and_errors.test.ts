@@ -7,8 +7,10 @@ import {
   foldEvents,
   exportConversationMarkdown,
   formatAge,
+  normalizeModelAndEffort,
   type ConvEvent,
   type ContextChip,
+  type ModelOption,
 } from '../src/lib/model.ts';
 import { classifyError } from '../src/lib/errors.ts';
 
@@ -142,4 +144,24 @@ test('formatAge produces concise relative timestamps', () => {
   assert.equal(formatAge(now - 5 * 60_000, now), '5m');
   assert.equal(formatAge(now - 3 * 3600_000, now), '3h');
   assert.equal(formatAge(now - 2 * 86400_000, now), '2d');
+});
+
+test('ENG-15: normalizeModelAndEffort maps legacy suffixed IDs and non-effort models cleanly', () => {
+  const models: ModelOption[] = [
+    { id: 'auto', label: 'Auto (default)', group: 'top', price: '', efforts: [], defaultEffort: '' },
+    { id: 'gemini-4-neon', label: 'Gemini 4 Neon', group: 'top', price: 'hi', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+    { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)', group: 'more', price: 'mid', efforts: [], defaultEffort: '' },
+  ];
+  assert.deepEqual(normalizeModelAndEffort('gemini-4-neon-low', '', models), {
+    model: 'gemini-4-neon',
+    effort: 'low',
+  });
+  assert.deepEqual(normalizeModelAndEffort('gemini-4-neon', 'medium', models), {
+    model: 'gemini-4-neon',
+    effort: 'medium',
+  });
+  assert.deepEqual(normalizeModelAndEffort('gemini-pro-orchestrator-neon', 'high', models), {
+    model: 'gemini-pro-orchestrator-neon',
+    effort: '',
+  });
 });

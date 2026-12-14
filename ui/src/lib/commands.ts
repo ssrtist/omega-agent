@@ -14,7 +14,7 @@ export type CommandGroup =
 
 export interface CommandContext {
   uiMode: UiMode;
-  theme: 'classic' | 'light' | 'dark' | 'hc';
+  theme: 'light' | 'dark';
   hasActiveSession: boolean;
   activeTurnRunning: boolean;
   queueLength: number;
@@ -234,16 +234,6 @@ export const APP_COMMANDS: readonly AppCommand[] = [
     visible: (ctx) => ctx.uiMode === 'power',
   },
   {
-    id: 'view.theme.classic',
-    label: 'Theme: Classic',
-    shortLabel: 'Classic',
-    icon: 'color',
-    group: 'View',
-    help: 'Switch to the Classic theme',
-    palette: true,
-    enabled: (ctx) => ctx.theme !== 'classic',
-  },
-  {
     id: 'view.theme.light',
     label: 'Theme: Light',
     shortLabel: 'Light',
@@ -262,16 +252,6 @@ export const APP_COMMANDS: readonly AppCommand[] = [
     help: 'Switch to the Dark theme',
     palette: true,
     enabled: (ctx) => ctx.theme !== 'dark',
-  },
-  {
-    id: 'view.theme.hc',
-    label: 'Theme: High contrast',
-    shortLabel: 'High contrast',
-    icon: 'color',
-    group: 'View',
-    help: 'Switch to the High contrast theme',
-    palette: true,
-    enabled: (ctx) => ctx.theme !== 'hc',
   },
   {
     id: 'layout.left_pane',

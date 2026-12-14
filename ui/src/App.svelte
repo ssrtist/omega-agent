@@ -6,7 +6,6 @@
   import Composer from './components/Composer.svelte';
   import ConnectorsEditor from './components/ConnectorsEditor.svelte';
   import ConversationView from './components/ConversationView.svelte';
-  import DoctorView from './components/DoctorView.svelte';
   import FileMenu from './components/FileMenu.svelte';
   import HintCard from './components/HintCard.svelte';
   import Icon from './components/Icon.svelte';
@@ -15,21 +14,16 @@
   import ProfileImportModal from './components/ProfileImportModal.svelte';
   import Ribbon from './components/Ribbon.svelte';
   import RightPane from './components/RightPane.svelte';
-  import SettingsView from './components/SettingsView.svelte';
-  import SetupWizard from './components/SetupWizard.svelte';
   import ShortcutsView from './components/ShortcutsView.svelte';
-  import SkillsHubView from './components/SkillsHubView.svelte';
   import SplashOverlay from './components/SplashOverlay.svelte';
   import StartHereCard from './components/StartHereCard.svelte';
   import StatusBar from './components/StatusBar.svelte';
   import TabStrip from './components/TabStrip.svelte';
-  import TerminalTab from './components/TerminalTab.svelte';
   import WhatsNewModal from './components/WhatsNewModal.svelte';
   import { RAIL_WIDTH, SPLITTER_WIDTH } from './lib/layout.ts';
   import { isDestructiveChoice } from './lib/permissions.ts';
   import { store } from './lib/store.svelte.ts';
 
-  let composerText = $state('');
   let composerEl: HTMLTextAreaElement | undefined = $state();
   let attentionDrawerRef: { stepSelection: (reverse?: boolean) => unknown } | undefined = $state();
 
@@ -71,7 +65,8 @@
           store.toggleRightPane();
           return;
         }
-        if (store.activeTab?.running && !composerText.trim()) {
+        const curDraft = store.activeTabId ? (store.composerDrafts[store.activeTabId] ?? '') : '';
+        if (store.activeTab?.running && !curDraft.trim()) {
           const now = Date.now();
           if (now - store.lastEscAt <= 1000) {
             store.lastEscAt = 0;
@@ -372,6 +367,30 @@
     <!-- Centre pane -->
     <section class="centre" data-pane="centre" aria-label="Conversation">
       <TabStrip />
+      {#if store.accountConflict}
+        {@const ac = store.accountConflict}
+        <div class="conflict-banner" role="alert">
+          <span class="cb-msg">
+            Active credential changed externally from <strong>{ac.previousLabel}</strong> to <strong>{ac.externalLabel}</strong>.
+          </span>
+          <button
+            type="button"
+            class="cb-btn primary"
+            disabled={store.accountBusy}
+            onclick={() => store.resolveAccountConflict('restore')}
+          >
+            Restore {ac.previousLabel}
+          </button>
+          <button
+            type="button"
+            class="cb-btn"
+            disabled={store.accountBusy}
+            onclick={() => store.resolveAccountConflict('keep')}
+          >
+            Keep {ac.externalLabel}
+          </button>
+        </div>
+      {/if}
       <div class="centre-body">
         {#if store.fatalError}
           <div class="fatal-box">
@@ -379,34 +398,46 @@
             <p>{store.fatalError}</p>
           </div>
         {:else if store.activeTab && (store.activeTab.kind === 'session' || store.activeTab.kind === 'draft')}
+          {@const activeId = store.activeTab.id}
           <ConversationView
             tab={store.activeTab}
             onInsertIntoPrompt={(snippet) => {
-              composerText = composerText ? `${composerText}\n${snippet}` : snippet;
+              const cur = store.composerDrafts[activeId] ?? '';
+              store.setComposerDraft(activeId, cur ? `${cur}\n${snippet}` : snippet);
               composerEl?.focus();
             }}
           />
           <Composer
             tab={store.activeTab}
-            bind:text={composerText}
+            bind:text={() => store.composerDrafts[activeId] ?? '', (v) => store.setComposerDraft(activeId, v)}
             bind:textareaEl={composerEl}
           />
         {:else if store.activeTab?.kind === 'terminal'}
           {#key store.activeTab.id}
-            <TerminalTab tab={store.activeTab} />
+            {#await import('./components/TerminalTab.svelte') then { default: TerminalTab }}
+              <TerminalTab tab={store.activeTab} />
+            {/await}
           {/key}
         {:else if store.activeTab?.kind === 'view' && store.activeTab.viewId === 'connectors'}
           <ConnectorsEditor />
         {:else if store.activeTab?.kind === 'view' && store.activeTab.viewId === 'settings'}
-          <SettingsView />
+          {#await import('./components/SettingsView.svelte') then { default: SettingsView }}
+            <SettingsView />
+          {/await}
         {:else if store.activeTab?.kind === 'view' && store.activeTab.viewId === 'shortcuts'}
           <ShortcutsView />
         {:else if store.activeTab?.kind === 'view' && store.activeTab.viewId === 'skills'}
-          <SkillsHubView mode="skills" />
+          {#await import('./components/SkillsHubView.svelte') then { default: SkillsHubView }}
+            <SkillsHubView mode="skills" />
+          {/await}
         {:else if store.activeTab?.kind === 'view' && store.activeTab.viewId === 'agents'}
-          <SkillsHubView mode="agents" />
+          {#await import('./components/SkillsHubView.svelte') then { default: SkillsHubView }}
+            <SkillsHubView mode="agents" />
+          {/await}
         {:else if store.activeTab?.kind === 'view' && store.activeTab.viewId === 'doctor'}
-          <DoctorView />
+          {#await import('./components/DoctorView.svelte') then { default: DoctorView }}
+            <DoctorView />
+          {/await}
         {:else if store.activeTab}
           <div class="tab-placeholder">
             <h2>{store.activeTab.title}</h2>
@@ -566,7 +597,9 @@
   {/if}
 
   {#if store.setupWizardOpen}
-    <SetupWizard onClose={() => (store.setupWizardOpen = false)} />
+    {#await import('./components/SetupWizard.svelte') then { default: SetupWizard }}
+      <SetupWizard onClose={() => (store.setupWizardOpen = false)} />
+    {/await}
   {/if}
 
   {#if store.modal}
@@ -772,5 +805,32 @@
     background: transparent;
     cursor: pointer;
     padding: 0 3px;
+  }
+  .conflict-banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    background: var(--warnbox-bg);
+    color: var(--warnbox-fg);
+    border-bottom: 1px solid var(--warnbox-line);
+    font-size: 12px;
+  }
+  .cb-msg {
+    flex: 1;
+  }
+  .cb-btn {
+    padding: 3px 10px;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    background: var(--bg);
+    color: var(--fg);
+    cursor: pointer;
+    font-size: 11.5px;
+  }
+  .cb-btn.primary {
+    background: var(--acc);
+    color: var(--on-accent);
+    border-color: var(--acc);
   }
 </style>

@@ -369,7 +369,8 @@ impl AskManager {
             "answer": answer,
             "at": now_ms()
         });
-        fs::write(&tmp_path, serde_json::to_string(&payload).unwrap())
+        let text = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+        fs::write(&tmp_path, text)
             .map_err(|e| e.to_string())?;
         fs::rename(&tmp_path, &ans_path).map_err(|e| e.to_string())?;
 
@@ -393,7 +394,8 @@ impl AskManager {
             "reason": if reason.trim().is_empty() { "skipped by the user" } else { reason.trim() },
             "at": now_ms()
         });
-        fs::write(&tmp_path, serde_json::to_string(&payload).unwrap())
+        let text = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+        fs::write(&tmp_path, text)
             .map_err(|e| e.to_string())?;
         fs::rename(&tmp_path, &ans_path).map_err(|e| e.to_string())?;
 
@@ -464,7 +466,8 @@ impl AskManager {
                 });
             }
             let tmp = path.with_extension("json.tmp");
-            fs::write(&tmp, serde_json::to_string(&file).unwrap()).map_err(|e| e.to_string())?;
+            let text = serde_json::to_string(&file).map_err(|e| e.to_string())?;
+            fs::write(&tmp, text).map_err(|e| e.to_string())?;
             fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
             Ok(file.messages)
         })
@@ -492,7 +495,8 @@ impl AskManager {
             let removed = file.messages.len() < before;
             if removed {
                 let tmp = path.with_extension("json.tmp");
-                fs::write(&tmp, serde_json::to_string(&file).unwrap())
+                let text = serde_json::to_string(&file).map_err(|e| e.to_string())?;
+                fs::write(&tmp, text)
                     .map_err(|e| e.to_string())?;
                 fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
             }
@@ -537,11 +541,14 @@ impl AskManager {
             let status_line = read_last_nonempty_line(&rec.status_file);
 
             let notify = if matches!(state.as_str(), "finished" | "exited" | "stalled") {
-                let mut map = self.relay_notified.lock().unwrap();
-                let prev = map.get(&rec.relay).cloned();
-                if prev.as_deref() != Some(state.as_str()) {
-                    map.insert(rec.relay.clone(), state.clone());
-                    true
+                if let Ok(mut map) = self.relay_notified.lock() {
+                    let prev = map.get(&rec.relay).cloned();
+                    if prev.as_deref() != Some(state.as_str()) {
+                        map.insert(rec.relay.clone(), state.clone());
+                        true
+                    } else {
+                        false
+                    }
                 } else {
                     false
                 }

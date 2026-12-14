@@ -13,6 +13,8 @@ export interface ArtifactEntry {
   label: string;
   value: string;
   origin: string;
+  cwd?: string;
+  sessionId?: string;
   data?: Record<string, unknown>;
 }
 
@@ -24,6 +26,7 @@ export interface ClassifiedLink {
 }
 
 const WIN_PATH_RE = /(?<![A-Za-z0-9_])([A-Za-z]:\\(?:[^\\/:*?"<>|\r\n`\s]+\\)*[^\\/:*?"<>|\r\n`\s]+)/g;
+const FILE_LINK_RE = /\[([^\]]+)\]\((file:\/\/\/(?:[^()\s]+|\([^()\s]*\))+)\)/gi;
 const HTTP_URL_RE = /https?:\/\/[^\s<>"')\]`]+/g;
 const ITEM_LINK_RE = /\[([^\]]+)\]\(item:([^/\s)]+)\/([^)\s]+)\)/g;
 
@@ -54,7 +57,12 @@ export function classifyLink(href: string, cwd = ''): ClassifiedLink {
     return { kind: 'session', target: raw.slice('session:'.length) };
   }
   if (/^file:\/\//i.test(raw)) {
-    let p = decodeURIComponent(raw.replace(/^file:\/{2,3}/i, ''));
+    let p = raw.replace(/^file:\/{2,3}/i, '');
+    try {
+      p = decodeURIComponent(p);
+    } catch {
+      // keep raw
+    }
     if (/^[A-Za-z]:/.test(p)) {
       p = p.replace(/\//g, '\\');
     }
@@ -64,9 +72,24 @@ export function classifyLink(href: string, cwd = ''): ClassifiedLink {
     return { kind: 'file', target: raw.replace(/\//g, '\\') };
   }
   if (cwd && !/^[a-z][a-z0-9+.-]*:/i.test(raw) && !raw.startsWith('#')) {
-    const cleanRel = raw.replace(/^\.\//, '').replace(/\//g, '\\');
+    let decoded = raw;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch {
+      // keep raw
+    }
+    const cleanRel = decoded.replace(/^\.\//, '').replace(/\//g, '\\');
     const base = cwd.replace(/[\\/]+$/, '');
     return { kind: 'file', target: `${base}\\${cleanRel}` };
+  }
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(raw) && !raw.startsWith('#') && /\.[A-Za-z0-9]{1,8}$/.test(raw)) {
+    let decoded = raw;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch {
+      // keep raw
+    }
+    return { kind: 'file', target: decoded.replace(/\//g, '\\') };
   }
   return { kind: 'external', target: raw };
 }
@@ -116,6 +139,20 @@ export function extractTurnArtifacts(
         kind: 'url',
         label,
         value: cleaned,
+        origin: sessionLabel,
+      });
+    }
+
+    for (const m of text.matchAll(FILE_LINK_RE)) {
+      const cls = classifyLink(m[2]);
+      if (cls.kind !== 'file' || seen.has(cls.target)) continue;
+      seen.add(cls.target);
+      const base = cls.target.split('\\').filter(Boolean).pop() || m[1];
+      out.push({
+        id: `art-${out.length + 1}`,
+        kind: 'file',
+        label: m[1] || base,
+        value: cls.target,
         origin: sessionLabel,
       });
     }

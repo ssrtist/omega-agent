@@ -687,8 +687,8 @@ impl AcpHost {
         }
 
         // Apply model / thought_level config options if requested
-        if !params.model.is_empty() && params.model != "auto" {
-            let base_model = strip_effort_suffix(&params.model);
+        let (base_model, implied_effort) = crate::models::split_model_effort_id(&params.model);
+        if !params.model.is_empty() && !params.model.eq_ignore_ascii_case("auto") {
             let _ = self.rpc_call(
                 "session/set_config_option",
                 json!({
@@ -699,13 +699,18 @@ impl AcpHost {
                 Some(CONFIG_TIMEOUT),
             );
         }
-        if !params.effort.is_empty() {
+        let eff_to_send = if !params.effort.trim().is_empty() {
+            params.effort.trim()
+        } else {
+            implied_effort.unwrap_or("")
+        };
+        if !eff_to_send.is_empty() {
             let _ = self.rpc_call(
                 "session/set_config_option",
                 json!({
                     "sessionId": cid,
                     "configId": "thought_level",
-                    "value": params.effort
+                    "value": eff_to_send
                 }),
                 Some(CONFIG_TIMEOUT),
             );
@@ -1011,6 +1016,14 @@ impl AcpPool {
         }
     }
 
+    /// Return PIDs of all currently tracked warm ACP child processes.
+    pub fn active_pids(&self) -> Vec<u32> {
+        self.hosts
+            .lock()
+            .map(|g| g.values().map(|h| h.pid).collect())
+            .unwrap_or_default()
+    }
+
     /// End all idle warm hosts (`acp_end_all`).
     pub fn end_all_idle(&self) -> usize {
         let idle_sids: Vec<String> = self
@@ -1244,6 +1257,7 @@ fn kill_single_pid(pid: u32) {
     }
 }
 
+#[allow(dead_code)]
 fn strip_effort_suffix(model: &str) -> &str {
     for suf in ["-low", "-medium", "-high", "-xhigh", "-max"] {
         if let Some(base) = model.strip_suffix(suf) {

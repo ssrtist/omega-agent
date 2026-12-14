@@ -1,7 +1,34 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { call } from '../lib/api.ts';
   import { store } from '../lib/store.svelte.ts';
   import Icon from './Icon.svelte';
+
+  let menuEl: HTMLDivElement | undefined = $state();
+
+  $effect(() => {
+    if (store.fileMenuOpen) {
+      tick().then(() => {
+        const first = menuEl?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+        first?.focus();
+      });
+    }
+  });
+
+  function onMenuKeyDown(e: KeyboardEvent) {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+    const items = Array.from(
+      menuEl?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [],
+    );
+    if (items.length === 0) return;
+    e.preventDefault();
+    const curIdx = items.findIndex((el) => el === document.activeElement);
+    let next = 0;
+    if (e.key === 'ArrowDown') next = curIdx < 0 ? 0 : (curIdx + 1) % items.length;
+    else if (e.key === 'ArrowUp') next = curIdx < 0 ? items.length - 1 : (curIdx - 1 + items.length) % items.length;
+    else if (e.key === 'End') next = items.length - 1;
+    items[next]?.focus();
+  }
 
   function run(id: string) {
     store.runCommand(id);
@@ -21,7 +48,7 @@
     role="presentation"
     onclick={() => (store.fileMenuOpen = false)}
   ></div>
-  <div class="file-menu cz" role="menu" aria-label="File">
+  <div bind:this={menuEl} class="file-menu cz" role="menu" aria-label="File" tabindex="-1" onkeydown={onMenuKeyDown}>
     <button type="button" class="fm-row" role="menuitem" onclick={() => run('session.new')}>
       <Icon name="add" size={16} />
       <span class="fm-lbl">New session</span>
@@ -91,29 +118,15 @@
     <div class="fm-head">
       ANTIGRAVITY CLI ACCOUNT: {store.accountLogin ?? 'not signed in'}
     </div>
-    {#if store.accountProfiles.length > 1 || (!store.accountLogin && store.accountProfiles.length > 0)}
-      {#each store.accountProfiles as prof (prof.id)}
-        <button
-          type="button"
-          class="fm-row"
-          role="menuitem"
-          disabled={store.accountBusy || !prof.hasCredential}
-          onclick={() => (prof.active ? store.closeAllMenus() : store.switchAccount(prof.id))}
-        >
-          <Icon name="person_circle" size={16} />
-          <span class="fm-lbl">{prof.active ? `✓ ${prof.label}` : `Switch to ${prof.label}`}</span>
-          <span class="fm-path" title={prof.email}>{prof.email}</span>
-        </button>
-      {/each}
-    {/if}
-    <button type="button" class="fm-row" role="menuitem" onclick={() => run('account.signin')}>
-      <Icon name="person_circle" size={16} />
-      <span class="fm-lbl">{store.accountLogin ? 'Add account…' : 'Sign in…'}</span>
-    </button>
     {#if store.accountLogin}
       <button type="button" class="fm-row" role="menuitem" onclick={() => run('account.signout')}>
         <Icon name="sign_out" size={16} />
         <span class="fm-lbl">Sign out</span>
+      </button>
+    {:else}
+      <button type="button" class="fm-row" role="menuitem" onclick={() => run('account.signin')}>
+        <Icon name="person_circle" size={16} />
+        <span class="fm-lbl">Sign in…</span>
       </button>
     {/if}
     <button type="button" class="fm-row" role="menuitem" onclick={() => run('account.manage')}>

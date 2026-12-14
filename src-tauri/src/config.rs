@@ -101,6 +101,7 @@ pub fn default_config() -> Value {
             "read-only": ["--mode", "plan", "--sandbox"]
         },
         "defaultPolicy": "allow-all",
+        "encourageParallelTools": true,
         "models": ["", "auto"],
         "modelDiscovery": true,
         "defaultWorkspaceRoot": def_ws,

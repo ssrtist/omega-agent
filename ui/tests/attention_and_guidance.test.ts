@@ -91,7 +91,7 @@ test('CTX-03 / CTX-04: HANDOFF_PROMPT and formatCacheChip states (active, warm c
     now,
   );
   assert.equal(warm?.state, 'warm');
-  assert.equal(warm?.label, '⏱3:12');
+  assert.equal(warm?.label, '🔥 Warm 3:12');
 
   const cold = formatCacheChip(
     {
@@ -115,7 +115,7 @@ test('CTX-03 / CTX-04: HANDOFF_PROMPT and formatCacheChip states (active, warm c
     now,
   );
   assert.equal(cold?.state, 'cold');
-  assert.equal(cold?.label, '❄cold');
+  assert.equal(cold?.label, '❄ Cold');
 });
 
 test('HNT-01 / STH-01 / WNW-01 / TRMS-01: startup hints prioritize unseen, Start here has 6 steps, What\'s new has 5 bullets', () => {

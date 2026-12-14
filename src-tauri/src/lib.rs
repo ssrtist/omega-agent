@@ -402,6 +402,39 @@ pub fn run(workspace_arg: Option<String>) {
 
     let app_result = tauri::Builder::default()
         .plugin(navguard_plugin())
+        .register_uri_scheme_protocol("omega-media", |_ctx, request| {
+            let range_hdr = request
+                .headers()
+                .get("range")
+                .and_then(|v| v.to_str().ok());
+            match crate::preview::read_media_range(request.uri().path(), range_hdr) {
+                Ok(slice) => {
+                    let mut builder = tauri::http::Response::builder()
+                        .status(slice.status)
+                        .header("Content-Type", slice.mime)
+                        .header("Accept-Ranges", "bytes")
+                        .header("Content-Length", slice.bytes.len().to_string())
+                        .header("Access-Control-Allow-Origin", "*");
+                    if slice.status == 206 {
+                        builder = builder.header(
+                            "Content-Range",
+                            format!("bytes {}-{}/{}", slice.start, slice.end, slice.total_len),
+                        );
+                    }
+                    builder.body(slice.bytes).unwrap_or_else(|_| {
+                        tauri::http::Response::builder()
+                            .status(500)
+                            .body(Vec::new())
+                            .unwrap()
+                    })
+                }
+                Err((status, msg)) => tauri::http::Response::builder()
+                    .status(status)
+                    .header("Content-Type", "text/plain")
+                    .body(msg.into_bytes())
+                    .unwrap(),
+            }
+        })
         .setup(move |app| {
             let dbg_s = std::env::var("SH_DEBUG_STARTUP").ok().as_deref() == Some("1");
             if dbg_s { eprintln!("[startup] entered setup"); }

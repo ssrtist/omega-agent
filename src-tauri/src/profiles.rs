@@ -28,11 +28,14 @@ pub const RULE_NETWORK_RECOVERY: &str =
     "If a transient network error occurs, retry once with backoff and summarize what succeeded before failing.";
 pub const RULE_ITEM_CITATIONS: &str =
     "Cite work items as `[<title>](item:<type>/<id>)` so Omega Agent can open them.";
+pub const RULE_PARALLEL_TOOLS: &str =
+    "When gathering independent context (reading multiple files, running independent searches or read-only checks), issue all independent tool calls in parallel in a single turn rather than sequentially.";
 
 /// Compose the full `_meta.antigravity.systemPrompt.append` text cleanly without touching user git repos (`RUL-01..04`, `INS-01..04`).
 pub fn build_engine_system_prompt_append(
     engine_rule_enabled: bool,
     network_recovery: bool,
+    parallel_tools: bool,
     ask_mode: &str,
     policy: &str,
     has_bound_item_snapshot: bool,
@@ -55,6 +58,9 @@ pub fn build_engine_system_prompt_append(
         if network_recovery {
             parts.push(RULE_NETWORK_RECOVERY.to_string());
         }
+    }
+    if parallel_tools {
+        parts.push(RULE_PARALLEL_TOOLS.to_string());
     }
     let st = standing_instructions.trim();
     if !st.is_empty() {
@@ -472,9 +478,10 @@ mod tests {
         assert!(imported[0].trust.is_none(), "imported connector must start Needs review");
 
         // RUL-01..04 engine rule builder
-        let prompt_append = build_engine_system_prompt_append(true, true, "on", "allow-all", true, "Always write tests.");
+        let prompt_append = build_engine_system_prompt_append(true, true, true, "on", "allow-all", true, "Always write tests.");
         assert!(prompt_append.contains("omega-ask"));
         assert!(prompt_append.contains("item.json"));
+        assert!(prompt_append.contains("in parallel"));
         assert!(prompt_append.contains("Always write tests."));
 
         let _ = fs::remove_dir_all(&home);
