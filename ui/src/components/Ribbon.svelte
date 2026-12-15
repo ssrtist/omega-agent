@@ -1,9 +1,50 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import {
+    isWindowMaximized,
+    minimizeWindow,
+    onWindowResized,
+    toggleMaximizeWindow,
+  } from '../lib/api.ts';
   import { formatCommandTooltip, getCommand } from '../lib/commands.ts';
   import { ZOOM_STEPS } from '../lib/layout.ts';
   import { store, type RibbonTab, type ThemeName } from '../lib/store.svelte.ts';
   import BrandMark from './BrandMark.svelte';
   import Icon from './Icon.svelte';
+
+  let winMaximized = $state(false);
+  let windowTitle = $derived(
+    store.workspaceName && store.workspaceName !== 'Omega Agent'
+      ? `${store.workspaceName} · Omega Agent`
+      : 'Omega Agent',
+  );
+
+  onMount(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    const syncMax = () => {
+      void isWindowMaximized()
+        .then((m) => {
+          if (active) winMaximized = m;
+        })
+        .catch(() => {});
+    };
+    syncMax();
+    void onWindowResized(syncMax)
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  });
+
+  async function onToggleMaximize() {
+    winMaximized = await toggleMaximizeWindow().catch(() => winMaximized);
+  }
 
   const visibleTabs = $derived<RibbonTab[]>(
     store.uiMode === 'power'
@@ -57,9 +98,9 @@
 </script>
 
 <header class="ribbon cz">
-  <!-- Merged Ribbon tabs + Quick Access Toolbar (32 px) -->
-  <nav class="rtabs" aria-label="Ribbon tabs">
-    <div class="rtab-brand" aria-hidden="true">
+  <!-- Merged Ribbon tabs, Quick Access Toolbar, and frameless window controls (32 px) -->
+  <nav class="rtabs" aria-label="Ribbon tabs" data-tauri-drag-region>
+    <div class="rtab-brand" aria-hidden="true" data-tauri-drag-region>
       <BrandMark size={16} />
     </div>
     <button
@@ -87,7 +128,9 @@
         {tabLabels[tab]}
       </button>
     {/each}
-    <div class="qat-spacer"></div>
+    <div class="qat-spacer" data-tauri-drag-region>
+      <span class="win-title" title={windowTitle}>{windowTitle}</span>
+    </div>
     <div class="qat-btns">
       <button
         type="button"
@@ -145,6 +188,49 @@
     >
       <Icon name={store.ribbonCollapsed ? 'chevron_down' : 'arrow_up'} size={12} />
     </button>
+    <div class="win-ctrls" role="group" aria-label="Window controls">
+      <button
+        type="button"
+        class="win-btn"
+        title="Minimize"
+        aria-label="Minimize"
+        onclick={() => void minimizeWindow()}
+      >
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+          <line x1="1" y1="5" x2="9" y2="5" stroke="currentColor" stroke-width="1" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="win-btn"
+        title={winMaximized ? 'Restore' : 'Maximize'}
+        aria-label={winMaximized ? 'Restore' : 'Maximize'}
+        onclick={() => void onToggleMaximize()}
+      >
+        {#if winMaximized}
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+            <rect x="1.5" y="3" width="5.5" height="5.5" stroke="currentColor" stroke-width="1" />
+            <path d="M3 3V1.5H8.5V7H7" stroke="currentColor" stroke-width="1" />
+          </svg>
+        {:else}
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="7" height="7" stroke="currentColor" stroke-width="1" />
+          </svg>
+        {/if}
+      </button>
+      <button
+        type="button"
+        class="win-btn win-close"
+        title="Close"
+        aria-label="Close"
+        onclick={() => void store.requestClose('close')}
+      >
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+          <line x1="1.5" y1="1.5" x2="8.5" y2="8.5" stroke="currentColor" stroke-width="1.1" />
+          <line x1="8.5" y1="1.5" x2="1.5" y2="8.5" stroke="currentColor" stroke-width="1.1" />
+        </svg>
+      </button>
+    </div>
   </nav>
 
   <!-- Ribbon body (90 px full / 34 px simplified) -->
@@ -641,6 +727,48 @@
   }
   .qat-spacer {
     flex: 1;
+    min-width: 32px;
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    padding: 0 10px;
+  }
+  .win-title {
+    font-size: 11.5px;
+    color: var(--dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+  }
+  .win-ctrls {
+    display: flex;
+    align-items: stretch;
+    align-self: stretch;
+    margin-left: 4px;
+    flex-shrink: 0;
+  }
+  .win-btn {
+    width: 40px;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--fg);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+  }
+  .win-btn:hover {
+    background: var(--qat-hover);
+  }
+  .win-btn.win-close:hover {
+    background: var(--danger-fill);
+    color: var(--on-color);
   }
   .qat-btn {
     width: 24px;
@@ -670,7 +798,7 @@
     display: flex;
     align-items: flex-end;
     gap: 2px;
-    padding: 0 8px;
+    padding: 0 0 0 8px;
     background: var(--ribbon-tabs);
     border-bottom: 1px solid var(--ribbon-line);
   }

@@ -460,6 +460,7 @@ pub fn run(workspace_arg: Option<String>) {
                     .title("Omega Agent")
                     .inner_size(1600.0, 960.0)
                     .min_inner_size(1000.0, 600.0)
+                    .decorations(false)
                     .visible(false)
                     .disable_drag_drop_handler()
                     .build()?

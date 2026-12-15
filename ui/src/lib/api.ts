@@ -59,6 +59,28 @@ export async function closeWindow(): Promise<void> {
   await getCurrentWindow().destroy();
 }
 
+export async function minimizeWindow(): Promise<void> {
+  if (!isTauriEnv()) return;
+  await getCurrentWindow().minimize();
+}
+
+export async function toggleMaximizeWindow(): Promise<boolean> {
+  if (!isTauriEnv()) return false;
+  const win = getCurrentWindow();
+  await win.toggleMaximize();
+  return win.isMaximized();
+}
+
+export async function isWindowMaximized(): Promise<boolean> {
+  if (!isTauriEnv()) return false;
+  return getCurrentWindow().isMaximized();
+}
+
+export async function onWindowResized(handler: () => void): Promise<UnlistenFn> {
+  if (!isTauriEnv()) return () => {};
+  return getCurrentWindow().onResized(() => handler());
+}
+
 export async function onCloseRequested(
   handler: (event: { preventDefault: () => void }) => void | Promise<void>,
 ): Promise<UnlistenFn> {
