@@ -44,7 +44,7 @@
 
       // Escape closes menus/drawers, or Esc Esc within 1 s stops active turn when prompt box empty (QUE-07)
       if (e.key === 'Escape') {
-        if (store.fileMenuOpen || store.accountMenuOpen || store.allTabsMenuOpen) {
+        if (store.fileMenuOpen || store.accountMenuOpen || store.allTabsMenuOpen || store.linkContextMenu) {
           e.preventDefault();
           store.closeAllMenus();
           return;
@@ -602,6 +602,63 @@
     {/await}
   {/if}
 
+  {#if store.linkContextMenu}
+    {@const lcm = store.linkContextMenu}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div
+      class="link-ctx-backdrop"
+      onclick={() => store.closeLinkContextMenu()}
+      oncontextmenu={(e) => {
+        e.preventDefault();
+        store.closeLinkContextMenu();
+      }}
+    ></div>
+    <div
+      class="link-ctx-menu cz"
+      role="menu"
+      aria-label="Link actions"
+      style={`left:${lcm.x}px;top:${lcm.y}px`}
+    >
+      <button
+        type="button"
+        class="link-ctx-item"
+        role="menuitem"
+        onclick={() => {
+          const item = lcm;
+          store.closeLinkContextMenu();
+          store.openOutsideOfOmega(item.href, item.cwd);
+        }}
+      >
+        <span>↗ Open outside of Omega</span>
+      </button>
+      <button
+        type="button"
+        class="link-ctx-item"
+        role="menuitem"
+        onclick={() => {
+          const item = lcm;
+          store.closeLinkContextMenu();
+          store.openLink(item.href, item.label, item.cwd, item.sessionId);
+        }}
+      >
+        <span>◫ Open in Right Pane</span>
+      </button>
+      <button
+        type="button"
+        class="link-ctx-item"
+        role="menuitem"
+        onclick={() => {
+          const href = lcm.href;
+          store.closeLinkContextMenu();
+          navigator.clipboard?.writeText(href).catch(() => {});
+          store.showToast('Link copied.', 'ok');
+        }}
+      >
+        <span>⧉ Copy link</span>
+      </button>
+    </div>
+  {/if}
+
   {#if store.modal}
     <ModalDialog config={store.modal} />
   {/if}
@@ -832,5 +889,40 @@
     background: var(--acc);
     color: var(--on-accent);
     border-color: var(--acc);
+  }
+  .link-ctx-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 440;
+  }
+  .link-ctx-menu {
+    position: fixed;
+    z-index: 450;
+    min-width: 210px;
+    padding: 4px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    box-shadow: 0 6px 20px var(--shade-20);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .link-ctx-item {
+    width: 100%;
+    text-align: left;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--fg);
+    font-size: 12.5px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .link-ctx-item:hover {
+    background: var(--hover);
   }
 </style>

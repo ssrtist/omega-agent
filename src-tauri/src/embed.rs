@@ -5,6 +5,170 @@ use serde_json::{json, Value};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl};
 
+/// Wire WebView2 `NewWindowRequested` and `ContextMenuRequested` on Windows so:
+/// 1) Any new-window request (`target="_blank"`, middle-click, or native "Open link in new window")
+///    opens `http`/`https` or regular files outside Omega via `ShellExecuteW` (or emits a confirm
+///    request for programs/scripts) instead of silently failing.
+/// 2) In the native WebView2 right-click menu (e.g. inside the embedded browser), any native
+///    "Open link in new window" item is replaced with **"Open outside of Omega"**.
+#[cfg(windows)]
+pub fn attach_webview2_link_handlers(
+    core_wv: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    app: AppHandle,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_11, ICoreWebView2_2, ICoreWebView2Environment9,
+        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+    };
+    use webview2_com::{
+        ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
+        NewWindowRequestedEventHandler,
+    };
+    use windows_core::{Interface, HSTRING, PWSTR};
+
+    unsafe {
+        // 1. Intercept NewWindowRequested -> open outside Omega via ShellExecuteW
+        let app_nw = app.clone();
+        let mut nw_token = 0i64;
+        let nw_handler = NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
+            if let Some(args) = args {
+                let mut uri_ptr = PWSTR::null();
+                let uri_str = if args.Uri(&mut uri_ptr).is_ok() && !uri_ptr.is_null() {
+                    let s = uri_ptr.to_string().unwrap_or_default();
+                    windows::Win32::System::Com::CoTaskMemFree(Some(uri_ptr.0 as *const _));
+                    s
+                } else {
+                    String::new()
+                };
+                let _ = args.SetHandled(true);
+                if !uri_str.is_empty() {
+                    handle_open_outside(&app_nw, &uri_str);
+                }
+            }
+            Ok(())
+        }));
+        let _ = core_wv.add_NewWindowRequested(&nw_handler, &mut nw_token);
+
+        // 2. Replace native "Open link in new window" with "Open outside of Omega"
+        if let (Ok(wv11), Ok(wv2)) = (
+            core_wv.cast::<ICoreWebView2_11>(),
+            core_wv.cast::<ICoreWebView2_2>(),
+        ) {
+            if let Ok(env) = wv2.Environment() {
+                if let Ok(env9) = env.cast::<ICoreWebView2Environment9>() {
+                    let app_cm = app.clone();
+                    let mut cm_token = 0i64;
+                    let cm_handler = ContextMenuRequestedEventHandler::create(Box::new(
+                        move |_sender, args| {
+                            let Some(args) = args else {
+                                return Ok(());
+                            };
+                            let Ok(target) = args.ContextMenuTarget() else {
+                                return Ok(());
+                            };
+                            let mut has_link = false.into();
+                            if target.HasLinkUri(&mut has_link).is_err() || !has_link.as_bool() {
+                                return Ok(());
+                            }
+                            let mut link_ptr = PWSTR::null();
+                            let link_uri = if target.LinkUri(&mut link_ptr).is_ok()
+                                && !link_ptr.is_null()
+                            {
+                                let s = link_ptr.to_string().unwrap_or_default();
+                                windows::Win32::System::Com::CoTaskMemFree(Some(
+                                    link_ptr.0 as *const _,
+                                ));
+                                s
+                            } else {
+                                String::new()
+                            };
+                            if link_uri.is_empty() {
+                                return Ok(());
+                            }
+
+                            let Ok(items) = args.MenuItems() else {
+                                return Ok(());
+                            };
+                            let mut count = 0u32;
+                            if items.Count(&mut count).is_err() {
+                                return Ok(());
+                            }
+
+                            let mut insert_at: Option<u32> = None;
+                            let mut idx = count;
+                            while idx > 0 {
+                                idx -= 1;
+                                if let Ok(item) = items.GetValueAtIndex(idx) {
+                                    let mut name_ptr = PWSTR::null();
+                                    let name = if item.Name(&mut name_ptr).is_ok()
+                                        && !name_ptr.is_null()
+                                    {
+                                        let s = name_ptr.to_string().unwrap_or_default();
+                                        windows::Win32::System::Com::CoTaskMemFree(Some(
+                                            name_ptr.0 as *const _,
+                                        ));
+                                        s
+                                    } else {
+                                        String::new()
+                                    };
+                                    let low = name.to_ascii_lowercase();
+                                    if low == "openlinkinnewwindow"
+                                        || low == "openlinkinnewtab"
+                                        || low.contains("newwindow")
+                                    {
+                                        let _ = items.RemoveValueAtIndex(idx);
+                                        insert_at = Some(idx);
+                                    }
+                                }
+                            }
+
+                            let label = HSTRING::from("Open outside of Omega");
+                            if let Ok(custom) = env9.CreateContextMenuItem(
+                                &label,
+                                None,
+                                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                            ) {
+                                let app_click = app_cm.clone();
+                                let uri_click = link_uri.clone();
+                                let mut sel_token = 0i64;
+                                let sel_handler = CustomItemSelectedEventHandler::create(Box::new(
+                                    move |_s, _a| {
+                                        handle_open_outside(&app_click, &uri_click);
+                                        Ok(())
+                                    },
+                                ));
+                                let _ = custom.add_CustomItemSelected(&sel_handler, &mut sel_token);
+                                let pos = insert_at.unwrap_or(0);
+                                let _ = items.InsertValueAtIndex(pos, &custom);
+                            }
+                            Ok(())
+                        },
+                    ));
+                    let _ = wv11.add_ContextMenuRequested(&cm_handler, &mut cm_token);
+                }
+            }
+        }
+    }
+}
+
+fn handle_open_outside(app: &AppHandle, target: &str) {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if preview::is_program_or_script(trimmed) {
+        let _ = app.emit(
+            "sh",
+            vec![json!({
+                "kind": "open-outside-confirm",
+                "target": preview::normalize_external_target(trimmed),
+            })],
+        );
+        return;
+    }
+    let _ = preview::open_external(trimmed);
+}
+
 const CHILD_LABEL: &str = "artifact";
 const MAX_HIDE_CSS_BYTES: usize = 8 * 1024;
 
@@ -172,11 +336,20 @@ pub fn handle_embed(app: &AppHandle, action: &str, args: &Value) -> Result<Value
                 if let Some(ref css) = hide_css_opt {
                     builder = builder.initialization_script(&hide_css_script(css));
                 }
-                let _ = main_win.add_child(
+                let child_res = main_win.add_child(
                     builder,
                     LogicalPosition::new(x, y),
                     LogicalSize::new(w, h),
                 );
+                #[cfg(windows)]
+                if let Ok(child_wv) = child_res {
+                    let app_wv = app.clone();
+                    let _ = child_wv.with_webview(move |wv| {
+                        if let Ok(core_wv) = unsafe { wv.controller().CoreWebView2() } {
+                            attach_webview2_link_handlers(&core_wv, app_wv);
+                        }
+                    });
+                }
             }
 
             let _ = app.emit(

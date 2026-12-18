@@ -3,7 +3,6 @@
   import {
     FEATURE_HIGHLIGHTS,
     GUIDE_SECTIONS,
-    isProgramOrScriptPath,
     type ArtifactEntry,
   } from '../lib/artifacts.ts';
   import { renderMarkdown } from '../lib/md.ts';
@@ -150,6 +149,7 @@
       !store.fileMenuOpen &&
       !store.attentionOpen &&
       !store.whatsNewOpen &&
+      !store.linkContextMenu &&
       store.draggingSplitter === null;
 
     if (!shouldShowWeb || !art || !browserHostEl) {
@@ -253,25 +253,41 @@
   }
 
   function openOutsideConfirmed(target: string) {
-    if (isProgramOrScriptPath(target)) {
-      store.modal = {
-        id: 'open-program-confirm',
-        title: 'Open outside Omega Agent',
-        body: `"${target}" is a program or script. Opening it outside Omega Agent may run it. Open it anyway?`,
-        buttons: [
-          { id: 'open', label: 'Open anyway', danger: true },
-          { id: 'cancel', label: 'Cancel', defaultFocus: true },
-        ],
-        onResult: (btn) => {
-          store.modal = null;
-          if (btn === 'open') {
-            call('open_external', { target }).catch(() => {});
-          }
-        },
-      };
+    store.openOutsideOfOmega(target, activeArtifact?.cwd || store.workspace);
+  }
+
+  function onDocMdClick(e: MouseEvent) {
+    const target = e.target as HTMLElement | null;
+    const btn = target?.closest<HTMLButtonElement>('[data-copy-code="1"]');
+    if (btn) {
+      const code = btn.closest('.code-wrap')?.querySelector('pre code')?.textContent ?? '';
+      navigator.clipboard?.writeText(code).catch(() => {});
+      store.showToast('Code copied.', 'ok');
       return;
     }
-    call('open_external', { target }).catch(() => {});
+    const link = target?.closest<HTMLAnchorElement>('a[href]');
+    if (link) {
+      e.preventDefault();
+      const href = link.getAttribute('href') ?? '';
+      const label = link.textContent?.trim() || undefined;
+      store.openLink(href, label, activeArtifact?.cwd || store.workspace, activeArtifact?.sessionId);
+    }
+  }
+
+  function onDocMdContextMenu(e: MouseEvent) {
+    const target = e.target as HTMLElement | null;
+    const link = target?.closest<HTMLAnchorElement>('a[href]');
+    if (link) {
+      const href = link.getAttribute('href') ?? '';
+      const label = link.textContent?.trim() || undefined;
+      store.openLinkContextMenu(
+        e,
+        href,
+        label,
+        activeArtifact?.cwd || store.workspace,
+        activeArtifact?.sessionId,
+      );
+    }
   }
 
   function resolvedArtifactPath(): string {
@@ -427,10 +443,10 @@
               <button
                 type="button"
                 class="ah-btn"
-                title="Open externally"
+                title="Open outside of Omega"
                 onclick={() => openOutsideConfirmed(resolvedArtifactPath())}
               >
-                ↗ Open
+                ↗ Open outside of Omega
               </button>
             </div>
           </div>
@@ -497,7 +513,7 @@
                 <div class="rp-empty">
                   <p><strong>{String(previewData.name ?? '')}</strong> is a program and is not run inside Omega Agent.</p>
                   <button type="button" class="ah-btn" onclick={() => openOutsideConfirmed(activeArtifact.value)}>
-                    Open outside Omega Agent…
+                    Open outside of Omega…
                   </button>
                 </div>
               {:else if previewData.kind === 'image' && (previewData.dataUrl || mediaSrc(resolvedArtifactPath()))}
@@ -539,7 +555,10 @@
                   <div class="media-meta mono">{resolvedArtifactPath()}</div>
                 </div>
               {:else if previewData.kind === 'markdown'}
-                <div class="doc-md md">{@html renderMarkdown(String(previewData.text ?? ''))}</div>
+                <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+                <div class="doc-md md" onclick={onDocMdClick} oncontextmenu={onDocMdContextMenu}>
+                  {@html renderMarkdown(String(previewData.text ?? ''))}
+                </div>
               {:else if previewData.kind === 'csv'}
                 <div class="csv-meta">
                   {String(previewData.totalRows ?? 0)} rows · {String(previewData.totalCols ?? 0)} columns

@@ -1,6 +1,10 @@
 <script lang="ts">
   import { call, pickDialog } from '../lib/api.ts';
-  import { isDestructiveChoice, matchTypedChoice } from '../lib/permissions.ts';
+  import {
+    isDestructiveChoice,
+    matchTypedChoice,
+    stripRecommendedTag,
+  } from '../lib/permissions.ts';
   import { store } from '../lib/store.svelte.ts';
   import type { WorkspaceTab } from '../lib/tabs.ts';
   import Icon from './Icon.svelte';
@@ -128,7 +132,7 @@
           text = val;
           return;
         }
-        await store.answerAsk(activeAsk, picked);
+        await store.answerAsk(activeAsk, stripRecommendedTag(picked).label);
         focusBox();
         return;
       }

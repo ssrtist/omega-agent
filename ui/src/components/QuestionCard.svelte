@@ -1,9 +1,11 @@
 <script lang="ts">
   import { renderMarkdown } from '../lib/md.ts';
   import {
+    extractQuestionProgress,
     formatChoicePrefix,
     formatInlineMarkers,
     isDestructiveChoice,
+    stripRecommendedTag,
     type ChoiceStyle,
     type OpenAsk,
   } from '../lib/permissions.ts';
@@ -28,10 +30,33 @@
 
   let splitQ = $derived.by(() => {
     const lines = ask.question.split(/\r?\n/);
-    const title = lines[0]?.trim() || 'Question';
+    const rawTitle = lines[0]?.trim() || 'Question';
+    const parsed = extractQuestionProgress(rawTitle);
     const rest = lines.slice(1).join('\n').trim();
-    return { title, rest: rest ? formatInlineMarkers(rest) : '' };
+    return {
+      progress: ask.progress || parsed.progress,
+      title: parsed.text || 'Question',
+      rest: rest ? formatInlineMarkers(rest) : '',
+    };
   });
+
+  let displayChoices = $derived.by(() =>
+    ask.choices.map((choice, idx) => {
+      const stripped = stripRecommendedTag(choice);
+      const isRec = ask.recommend === idx + 1 || (!ask.recommend && stripped.isRecommended);
+      return {
+        raw: choice,
+        label: isRec ? stripped.label : choice,
+        isRec,
+        destructive: isDestructiveChoice(choice),
+        pref: formatChoicePrefix(idx, choiceStyle),
+      };
+    }),
+  );
+
+  let useRowLayout = $derived(
+    displayChoices.length > 4 || displayChoices.some((c) => c.label.length > 30),
+  );
 
   let waitingLabel = $derived.by(() => {
     if (ask.fallback || !ask.timeout) return '';
@@ -52,6 +77,9 @@
     <div class="ac-who">
       <Icon name="question_circle" size={15} />
       <strong>{headText}</strong>
+      {#if splitQ.progress}
+        <span class="ac-progress mono">{splitQ.progress}</span>
+      {/if}
       {#if waitingLabel}
         <span class="ac-timer">· {waitingLabel}</span>
       {/if}
@@ -72,23 +100,21 @@
     <div class="ac-body md">{@html renderMarkdown(splitQ.rest)}</div>
   {/if}
 
-  {#if ask.choices.length > 0}
-    <div class="ac-choices">
-      {#each ask.choices as choice, idx}
-        {@const isRec = ask.recommend === idx + 1}
-        {@const destructive = isDestructiveChoice(choice)}
-        {@const pref = formatChoicePrefix(idx, choiceStyle)}
+  {#if displayChoices.length > 0}
+    <div class="ac-choices" class:rows={useRowLayout}>
+      {#each displayChoices as c}
         <button
           type="button"
           class="ac-pill"
-          class:rec={isRec}
-          class:destructive
-          title={isRec && !destructive ? 'Recommended (Alt+R)' : choice}
-          onclick={() => onAnswer(choice)}
+          class:row={useRowLayout}
+          class:rec={c.isRec}
+          class:destructive={c.destructive}
+          title={c.isRec && !c.destructive ? 'Recommended (Alt+R)' : c.label}
+          onclick={() => onAnswer(c.label)}
         >
-          {#if pref}<span class="ac-num">{pref}</span>{/if}
-          <span>{choice}</span>
-          {#if isRec}
+          {#if c.pref}<span class="ac-num">{c.pref}</span>{/if}
+          <span class="ac-choice-text">{c.label}</span>
+          {#if c.isRec}
             <span class="ac-rec-badge">★ Recommended</span>
           {/if}
         </button>
@@ -125,6 +151,15 @@
   .ac-timer {
     color: var(--dim);
     font-weight: 400;
+  }
+  .ac-progress {
+    padding: 1px 6px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 11px;
+    font-weight: 600;
   }
   .ac-skip {
     padding: 2px 8px;
@@ -165,6 +200,11 @@
     gap: 6px;
     padding-top: 2px;
   }
+  .ac-choices.rows {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 5px;
+  }
   .ac-pill {
     padding: 5px 10px;
     border-radius: 16px;
@@ -176,6 +216,20 @@
     align-items: center;
     gap: 5px;
     cursor: pointer;
+  }
+  .ac-pill.row {
+    width: 100%;
+    border-radius: 6px;
+    padding: 7px 10px;
+    text-align: left;
+    justify-content: flex-start;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .ac-choice-text {
+    flex: 1;
+    min-width: 0;
+    line-height: 1.35;
   }
   .ac-pill:hover {
     background: var(--hover);
@@ -193,11 +247,14 @@
     font-family: var(--mono);
     font-size: 11px;
     color: var(--dim);
+    flex-shrink: 0;
   }
   .ac-rec-badge {
     font-size: 11px;
     font-weight: 600;
     color: var(--acc);
+    flex-shrink: 0;
+    white-space: nowrap;
   }
   kbd {
     font-family: var(--mono);

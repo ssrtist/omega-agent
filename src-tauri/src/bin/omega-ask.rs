@@ -112,11 +112,97 @@ fn detect_recommended(choices: &[String], explicit: Option<usize>) -> Option<usi
         let trimmed = ch
             .trim()
             .trim_end_matches(|c: char| matches!(c, '-' | '\u{2014}' | ':' | ',' | ' '));
-        if trimmed.to_ascii_lowercase().ends_with("(recommended)") {
+        let low = trimmed.to_ascii_lowercase();
+        if low.ends_with("(recommended)") || low.starts_with("(recommended)") {
             return Some(idx + 1);
         }
     }
     None
+}
+
+fn split_choices_arg(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.contains('\n') {
+        return trimmed
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+    }
+    if trimmed.contains('|') {
+        return trimmed
+            .split('|')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+    }
+    vec![trimmed.to_string()]
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ParsedAskArgs {
+    from_file: Option<PathBuf>,
+    recommend_arg: Option<usize>,
+    from_name: String,
+    timeout_secs: Option<u64>,
+    question_and_positional: Vec<String>,
+    explicit_choices: Vec<String>,
+}
+
+fn parse_ask_args(args: &[String]) -> ParsedAskArgs {
+    let mut out = ParsedAskArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--file" if i + 1 < args.len() => {
+                out.from_file = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--recommend" if i + 1 < args.len() => {
+                out.recommend_arg = args[i + 1].parse::<usize>().ok();
+                i += 2;
+            }
+            "--from" if i + 1 < args.len() => {
+                out.from_name = args[i + 1].clone();
+                i += 2;
+            }
+            "--timeout" if i + 1 < args.len() => {
+                if let Ok(t) = args[i + 1].parse::<u64>() {
+                    out.timeout_secs = Some(t.max(5));
+                }
+                i += 2;
+            }
+            "--choices" | "--choice" => {
+                i += 1;
+                while i < args.len() && !args[i].starts_with("--") {
+                    out.explicit_choices.extend(split_choices_arg(&args[i]));
+                    i += 1;
+                }
+            }
+            a if a.starts_with("--choices=") => {
+                if let Some(val) = a.strip_prefix("--choices=") {
+                    out.explicit_choices.extend(split_choices_arg(val));
+                }
+                i += 1;
+            }
+            a if a.starts_with("--choice=") => {
+                if let Some(val) = a.strip_prefix("--choice=") {
+                    out.explicit_choices.extend(split_choices_arg(val));
+                }
+                i += 1;
+            }
+            _ => {
+                out.question_and_positional.push(args[i].clone());
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 fn atomic_write_json(path: &Path, val: &Value) -> Result<(), String> {
@@ -401,7 +487,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         eprintln!(
-            "Usage:\n  omega-ask \"question\" [choice ...] [--recommend N] [--from NAME] [--timeout SECONDS]\n  omega-ask --file QUESTION.md [choice ...]\n  omega-ask --wait QUESTION-ID\n  omega-ask --inbox\n  omega-ask --relay SESSION-ID [--status-file PATH] [--name LABEL]\n  omega-ask --relay-status SESSION-ID [--wait SECONDS]"
+            "Usage:\n  omega-ask \"question\" [choice ...] [--choices \"a\" \"b\"] [--recommend N] [--from NAME] [--timeout SECONDS]\n  omega-ask --file QUESTION.md [choice ...]\n  omega-ask --wait QUESTION-ID\n  omega-ask --inbox\n  omega-ask --relay SESSION-ID [--status-file PATH] [--name LABEL]\n  omega-ask --relay-status SESSION-ID [--wait SECONDS]"
         );
         process::exit(if args.is_empty() { 2 } else { 0 });
     }
@@ -537,45 +623,20 @@ fn main() {
     }
 
     // Parse question + choices + flags
-    let mut from_file: Option<PathBuf> = None;
-    let mut recommend_arg: Option<usize> = None;
-    let mut from_name = String::new();
-    let mut timeout_secs = env::var("SH_ASK_TIMEOUT")
+    let parsed = parse_ask_args(&args);
+    let from_file = parsed.from_file;
+    let recommend_arg = parsed.recommend_arg;
+    let from_name = parsed.from_name;
+    let default_timeout = env::var("SH_ASK_TIMEOUT")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(1800)
         .max(5);
-    let mut positional: Vec<String> = Vec::new();
+    let timeout_secs = parsed.timeout_secs.unwrap_or(default_timeout);
+    let mut positional = parsed.question_and_positional;
+    let explicit_choices = parsed.explicit_choices;
 
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--file" if i + 1 < args.len() => {
-                from_file = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            "--recommend" if i + 1 < args.len() => {
-                recommend_arg = args[i + 1].parse::<usize>().ok();
-                i += 2;
-            }
-            "--from" if i + 1 < args.len() => {
-                from_name = args[i + 1].clone();
-                i += 2;
-            }
-            "--timeout" if i + 1 < args.len() => {
-                if let Ok(t) = args[i + 1].parse::<u64>() {
-                    timeout_secs = t.max(5);
-                }
-                i += 2;
-            }
-            _ => {
-                positional.push(args[i].clone());
-                i += 1;
-            }
-        }
-    }
-
-    let (question, choices) = if let Some(fp) = from_file {
+    let (question, mut choices) = if let Some(fp) = from_file {
         match read_question_file(&fp) {
             Ok(q) => (q, positional),
             Err(e) => {
@@ -591,6 +652,7 @@ fn main() {
         let q = positional.remove(0);
         (q, positional)
     };
+    choices.extend(explicit_choices);
 
     let recommend = detect_recommended(&choices, recommend_arg);
     let rid = gen_rid();
@@ -615,4 +677,38 @@ fn main() {
     }
 
     process::exit(poll_for_answer(&ask_dir, &rid, req, slice_secs, slice_stop_secs));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_choices_flag_and_positional_and_recommended_prefix() {
+        let args: Vec<String> = vec![
+            "[1/14] Draft isolation?".into(),
+            "--choices".into(),
+            "(Recommended) In-memory map".into(),
+            "Persist to workspace.json".into(),
+            "Skip".into(),
+            "--from".into(),
+            "Planner".into(),
+        ];
+        let parsed = parse_ask_args(&args);
+        assert_eq!(parsed.question_and_positional, vec!["[1/14] Draft isolation?"]);
+        assert_eq!(
+            parsed.explicit_choices,
+            vec![
+                "(Recommended) In-memory map",
+                "Persist to workspace.json",
+                "Skip",
+            ]
+        );
+        assert_eq!(parsed.from_name, "Planner");
+        assert_eq!(detect_recommended(&parsed.explicit_choices, None), Some(1));
+
+        let piped = parse_ask_args(&["Pick one".into(), "--choices=A | B (Recommended)".into()]);
+        assert_eq!(piped.explicit_choices, vec!["A", "B (Recommended)"]);
+        assert_eq!(detect_recommended(&piped.explicit_choices, None), Some(2));
+    }
 }

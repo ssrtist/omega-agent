@@ -1010,20 +1010,98 @@ pub fn reveal_in_explorer(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn percent_decode_str(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let h1 = (bytes[i + 1] as char).to_digit(16);
+            let h2 = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(a), Some(b)) = (h1, h2) {
+                out.push(((a << 4) | b) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
+}
+
+/// Normalize `file:///` and `file://` URIs to native Windows paths for `ShellExecuteW`,
+/// leaving `http://`, `https://`, `mailto:`, and native paths intact.
+pub fn normalize_external_target(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("file:///") {
+        let rest = &trimmed[8..];
+        let without_frag = rest.split(['#', '?']).next().unwrap_or(rest);
+        let decoded = percent_decode_str(without_frag);
+        return decoded.replace('/', "\\");
+    }
+    if lower.starts_with("file://") {
+        let rest = &trimmed[7..];
+        let without_frag = rest.split(['#', '?']).next().unwrap_or(rest);
+        let decoded = percent_decode_str(without_frag);
+        if decoded.starts_with('/') {
+            return decoded.trim_start_matches('/').replace('/', "\\");
+        }
+        return format!("\\\\{}", decoded.replace('/', "\\"));
+    }
+    trimmed.to_string()
+}
+
+pub fn is_program_or_script(target: &str) -> bool {
+    let norm = normalize_external_target(target);
+    let lower = norm.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
+        return false;
+    }
+    let clean = lower.split(['#', '?']).next().unwrap_or(&lower);
+    let ext = Path::new(clean)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    PROGRAM_EXTS.contains(&ext) || SCRIPT_EXTS.contains(&ext)
+}
+
 pub fn open_external(target: &str) -> Result<(), String> {
-    let trimmed = target.trim();
-    if trimmed.is_empty() {
+    let normalized = normalize_external_target(target);
+    if normalized.is_empty() {
         return Err("Empty target.".to_string());
     }
     #[cfg(windows)]
     {
-        let mut cmd = Command::new("cmd.exe");
-        cmd.args(["/C", "start", "", trimmed])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW);
-        cmd.spawn().map_err(|e| e.to_string())?;
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let op: Vec<u16> = OsStr::new("open")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let file: Vec<u16> = OsStr::new(&normalized)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `op` and `file` are valid NUL-terminated UTF-16 buffers for the duration of the call.
+        let rc = unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                op.as_ptr(),
+                file.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        } as isize;
+        if rc <= 32 {
+            return Err(format!("ShellExecuteW failed (code {rc}) for '{normalized}'."));
+        }
     }
     Ok(())
 }
@@ -1084,6 +1162,24 @@ mod tests {
         let slice = read_media_range(&format!("/{}", mp3_path.to_string_lossy()), Some("bytes=4-7")).unwrap();
         assert_eq!(slice.status, 206);
         assert_eq!(slice.bytes, b"TEST");
+
+        // External target normalization & program/script detection
+        assert_eq!(
+            normalize_external_target("file:///C:/Users/kenny/my%20file.json"),
+            r"C:\Users\kenny\my file.json"
+        );
+        assert_eq!(
+            normalize_external_target("file:///C:/working/a.md#L10-L20"),
+            r"C:\working\a.md"
+        );
+        assert_eq!(
+            normalize_external_target("https://console.cloud.google.com/?a=1&b=2"),
+            "https://console.cloud.google.com/?a=1&b=2"
+        );
+        assert!(!is_program_or_script("https://example.com/run.ps1"));
+        assert!(!is_program_or_script(r"C:\Users\kenny\notes.md"));
+        assert!(is_program_or_script(r"C:\working\script.ps1"));
+        assert!(is_program_or_script("file:///C:/working/run.py"));
 
         let _ = fs::remove_dir_all(&root);
     }

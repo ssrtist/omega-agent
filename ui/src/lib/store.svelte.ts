@@ -31,6 +31,7 @@ import {
 import {
   classifyLink,
   extractTurnArtifacts,
+  isProgramOrScriptPath,
   type ArtifactEntry,
 } from './artifacts.ts';
 import {
@@ -345,6 +346,16 @@ class AppStore {
   activeArtifact = $state<ArtifactEntry | null>(null);
   keepArtifactOpen = $state(false);
   terminalChatLines = $state(200);
+  linkContextMenu = $state<{
+    x: number;
+    y: number;
+    href: string;
+    label?: string;
+    cwd?: string;
+    sessionId?: string;
+  } | null>(null);
+  /** Reactive running status & live phase for all sessions (including background Terminal Coach). */
+  runningSessions = $state<Record<string, { startedAt: number; phase: string }>>({});
 
   // Tabs
   tabs = $state<WorkspaceTab[]>([]);
@@ -681,13 +692,25 @@ class AppStore {
     const sid = typeof ev.id === 'string' ? ev.id : '';
     switch (ev.kind) {
       case 'link-offer':
-        if (typeof ev.url === 'string') {
-          this.showToast(`Blocked navigation to ${ev.url}`, 'warn');
+        if (typeof ev.url === 'string' && ev.url) {
+          this.openLink(ev.url);
+        }
+        break;
+      case 'open-outside-confirm':
+        if (typeof ev.target === 'string' && ev.target) {
+          this.openOutsideOfOmega(ev.target);
         }
         break;
       case 'start': {
         const eng = ev.engine === 'acp' ? 'acp' : 'p';
         this.activeSessionEngine = { ...this.activeSessionEngine, [sid]: eng };
+        if (sid && this.dismissedFallbackAsks[sid]) {
+          this.dismissedFallbackAsks = { ...this.dismissedFallbackAsks, [sid]: false };
+        }
+        this.runningSessions = {
+          ...this.runningSessions,
+          [sid]: { startedAt: Date.now(), phase: 'Thinking…' },
+        };
         if (eng === 'acp') {
           this.runningAcp += 1;
           if (!this.acpWarmIds.includes(sid)) {
@@ -719,15 +742,30 @@ class AppStore {
         const conv = this.ensureConv(sid);
         let delta = conv.streamingDelta;
         const nextEvents = [...conv.events];
+        let nextPhase: string | null = null;
         for (const item of events) {
           if (item.type === 'assistant.message_delta') {
             delta += String(item.data?.delta ?? '');
+            nextPhase = 'Writing reply…';
           } else {
             if (item.type === 'assistant.message') {
               delta = '';
+            } else if (item.type === 'tool.execution_start') {
+              const tname = String(item.data?.toolName ?? item.data?.name ?? 'tool');
+              nextPhase = `Running ${tname}…`;
+            } else if (item.type === 'tool.execution_complete') {
+              nextPhase = 'Thinking…';
+            } else if (item.type === 'harness.thought_delta') {
+              nextPhase = 'Thinking…';
             }
             nextEvents.push(item);
           }
+        }
+        if (nextPhase && this.runningSessions[sid] && this.runningSessions[sid].phase !== nextPhase) {
+          this.runningSessions = {
+            ...this.runningSessions,
+            [sid]: { ...this.runningSessions[sid], phase: nextPhase },
+          };
         }
         this.conversations = {
           ...this.conversations,
@@ -741,6 +779,11 @@ class AppStore {
         break;
       }
       case 'end': {
+        if (sid && this.runningSessions[sid]) {
+          const rest = { ...this.runningSessions };
+          delete rest[sid];
+          this.runningSessions = rest;
+        }
         const eng = this.activeSessionEngine[sid] ?? 'p';
         if (eng === 'acp') {
           this.runningAcp = Math.max(0, this.runningAcp - 1);
@@ -1398,9 +1441,11 @@ class AppStore {
     if (tab?.running || this.dismissedFallbackAsks[sid]) return null;
     const conv = this.conversations[sid];
     if (!conv || conv.events.length === 0) return null;
-    const last = [...conv.events].reverse().find((e) => e.type === 'assistant.message');
-    if (!last) return null;
-    return parseReadOnlyFallbackQuestion(String(last.data?.content ?? ''), sid);
+    const lastMsg = [...conv.events]
+      .reverse()
+      .find((e) => e.type === 'assistant.message' || e.type === 'user.message');
+    if (!lastMsg || lastMsg.type !== 'assistant.message') return null;
+    return parseReadOnlyFallbackQuestion(String(lastMsg.data?.content ?? ''), sid);
   }
 
   async answerPermission(
@@ -1955,20 +2000,78 @@ class AppStore {
     this.confirmExternalLink(cls.target);
   }
 
+  openLinkContextMenu(
+    e: MouseEvent,
+    href: string,
+    label?: string,
+    cwd?: string,
+    sessionId?: string,
+  ): void {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuW = 220;
+    const menuH = 112;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const x = Math.max(8, Math.min(e.clientX, vw - menuW - 8));
+    const y = Math.max(8, Math.min(e.clientY, vh - menuH - 8));
+    this.closeAllMenus();
+    this.linkContextMenu = { x, y, href, label, cwd, sessionId };
+  }
+
+  closeLinkContextMenu(): void {
+    this.linkContextMenu = null;
+  }
+
+  /**
+   * Open a URL or local file outside Omega Agent via ShellExecuteW.
+   * Normal http/https URLs and regular files open immediately; programs/scripts require confirmation.
+   */
+  openOutsideOfOmega(href: string, cwd?: string): void {
+    const cls = classifyLink(href, cwd || this.workspace);
+    const target = cls.target || href;
+    if (!target) return;
+    if (isProgramOrScriptPath(target)) {
+      this.modal = {
+        id: 'open-program-confirm',
+        title: 'Open outside of Omega',
+        body: `"${target}" is a program or script. Opening it outside of Omega may run it. Open it anyway?`,
+        buttons: [
+          { id: 'open', label: 'Open anyway', danger: true },
+          { id: 'cancel', label: 'Cancel', defaultFocus: true },
+        ],
+        onResult: (btn) => {
+          this.modal = null;
+          if (btn === 'open') {
+            call('open_external', { target }).catch((e) => {
+              this.showToast(`Could not open outside of Omega: ${String(e)}`, 'error');
+            });
+          }
+        },
+      };
+      return;
+    }
+    call('open_external', { target }).catch((e) => {
+      this.showToast(`Could not open outside of Omega: ${String(e)}`, 'error');
+    });
+  }
+
   confirmExternalLink(url: string): void {
     this.modal = {
       id: 'open-external-link',
-      title: 'Open this link outside Omega Agent?',
+      title: 'Open outside of Omega?',
       body: url,
       buttons: [
-        { id: 'open', label: 'Open in browser', primary: true },
+        { id: 'open', label: 'Open outside of Omega', primary: true },
         { id: 'copy', label: 'Copy link' },
         { id: 'cancel', label: 'Cancel', defaultFocus: true },
       ],
       onResult: (btn) => {
         this.modal = null;
         if (btn === 'open') {
-          call('open_external', { target: url }).catch(() => {});
+          call('open_external', { target: url }).catch((e) => {
+            this.showToast(`Could not open outside of Omega: ${String(e)}`, 'error');
+          });
         } else if (btn === 'copy') {
           navigator.clipboard?.writeText(url).catch(() => {});
           this.showToast('Link copied.', 'ok');
@@ -2933,6 +3036,7 @@ class AppStore {
     this.fileMenuOpen = false;
     this.accountMenuOpen = false;
     this.allTabsMenuOpen = false;
+    this.linkContextMenu = null;
   }
 
   // Tab operations (TAB-01..TAB-09)

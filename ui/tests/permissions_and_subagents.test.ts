@@ -5,10 +5,13 @@ import path from 'node:path';
 import {
   GET_READ_ONLY,
   commandStartsWithHarnessAsk,
+  extractQuestionProgress,
   formatInlineMarkers,
   isDestructiveChoice,
   matchTypedChoice,
+  parsePlainTextMultipleChoiceQuestion,
   parseReadOnlyFallbackQuestion,
+  stripRecommendedTag,
 } from '../src/lib/permissions.ts';
 import { buildResumeWorkPrompt, deriveSubagents } from '../src/lib/subagents.ts';
 
@@ -90,4 +93,61 @@ test('SUB-01 / SUB-04: deriveSubagents tracks failed once, redacts credentials, 
   const resume = buildResumeWorkPrompt(subs[0]);
   assert.ok(resume.includes('Tester'));
   assert.ok(resume.includes('Do not repeat pushes'));
+});
+
+test('QuestionCard auto-detection: parses [1/14] bracketed choices, strips Recommended, ignores ordinary lists & code blocks', () => {
+  const grillMsg = [
+    '[1/14] Per-session composer draft isolation (unsent prompt text currently bleeds across all open tabs): how should we fix it?',
+    '',
+    '[1] (Recommended) In-memory per-tab draft map (clears on send/close)',
+    '[2] Persist per-tab drafts to workspace.json across restarts',
+    '[3] Skip / no fix for now',
+  ].join('\n');
+
+  const ask = parseReadOnlyFallbackQuestion(grillMsg, 's-grill');
+  assert.ok(ask);
+  assert.equal(ask.fallback, true);
+  assert.equal(ask.progress, '1/14');
+  assert.equal(
+    ask.question,
+    'Per-session composer draft isolation (unsent prompt text currently bleeds across all open tabs): how should we fix it?',
+  );
+  assert.equal(ask.choices.length, 3);
+  assert.equal(ask.recommend, 1);
+  assert.deepEqual(stripRecommendedTag(ask.choices[0]), {
+    label: 'In-memory per-tab draft map (clears on send/close)',
+    isRecommended: true,
+  });
+  assert.deepEqual(extractQuestionProgress('[2/14] Next question?'), {
+    progress: '2/14',
+    text: 'Next question?',
+  });
+
+  // Dot-numbered options with explicit question mark
+  const dotQ = parsePlainTextMultipleChoiceQuestion(
+    'Which mode should we enable?\n1. Light mode\n2. Dark mode (Recommended)',
+    's-dot',
+  );
+  assert.ok(dotQ);
+  assert.equal(dotQ.choices.length, 2);
+  assert.equal(dotQ.recommend, 2);
+
+  // Ordinary numbered instructions (no '?') must NOT trigger a QuestionCard
+  const normalReply = [
+    '### How to fix it',
+    '',
+    '1. **Permanent fix (recommended):** Publish the OAuth consent screen.',
+    '2. **Re-authorize** the channel token.',
+  ].join('\n');
+  assert.equal(parseReadOnlyFallbackQuestion(normalReply, 's-normal'), null);
+
+  // Numbered lines inside a fenced code block must NOT trigger a QuestionCard
+  const codeReply = [
+    'Should we run this?',
+    '```text',
+    '[1] Option A',
+    '[2] Option B',
+    '```',
+  ].join('\n');
+  assert.equal(parseReadOnlyFallbackQuestion(codeReply, 's-code'), null);
 });

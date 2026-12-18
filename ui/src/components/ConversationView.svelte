@@ -139,6 +139,16 @@
     }
   }
 
+  function onBodyContextMenu(e: MouseEvent) {
+    const target = e.target as HTMLElement | null;
+    const link = target?.closest<HTMLAnchorElement>('a[href]');
+    if (link) {
+      const href = link.getAttribute('href') ?? '';
+      const label = link.textContent?.trim() || undefined;
+      store.openLinkContextMenu(e, href, label, meta?.cwd || store.workspace, tab.id);
+    }
+  }
+
   function copyText(text: string) {
     navigator.clipboard?.writeText(text).catch(() => {});
     store.showToast('Copied to clipboard.', 'ok');
@@ -362,7 +372,7 @@
 
   <!-- Message list (CNV-02..12) -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions, a11y_no_noninteractive_tabindex -->
-  <div bind:this={scrollEl} class="conv" tabindex="-1" onscroll={onScroll} onclick={onBodyClick}>
+  <div bind:this={scrollEl} class="conv" tabindex="-1" onscroll={onScroll} onclick={onBodyClick} oncontextmenu={onBodyContextMenu}>
     {#if conv?.truncated}
       <div class="large-note">
         <span>Large session: showing the most recent part only.</span>

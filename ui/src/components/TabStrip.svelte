@@ -76,6 +76,9 @@
           }
         }}
       >
+        {#if tab.running || (tab.terminalChatSessionId && Boolean(store.runningSessions[tab.terminalChatSessionId]))}
+          <span class="tab-working-dot" title="Working…" aria-label="Working"></span>
+        {/if}
         {#if tab.kind === 'terminal'}
           <span class="badge-term">&gt;_</span>
         {:else if tab.kind === 'view'}
@@ -257,6 +260,24 @@
   .tab-close:hover,
   .tab-act:hover {
     background: var(--hover);
+  }
+  .tab-working-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--acc);
+    flex-shrink: 0;
+    animation: tabPulse 1.1s ease-in-out infinite;
+  }
+  @keyframes tabPulse {
+    0%, 100% {
+      opacity: 0.35;
+      transform: scale(0.85);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.15);
+    }
   }
   .badge-term {
     padding: 0 4px;

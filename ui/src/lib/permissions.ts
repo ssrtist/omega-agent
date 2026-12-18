@@ -69,7 +69,9 @@ export interface OpenAsk {
   recommend?: number | null;
   parkedUntil?: number | null;
   slices?: number;
-  /** True for read-only fenced `harness-question` fallback cards (`PRM-12`). */
+  /** Optional progress badge such as `1/14` extracted from `[1/14] …`. */
+  progress?: string | null;
+  /** True for read-only fenced `harness-question` or auto-detected plain-text fallback cards (`PRM-12`). */
   fallback?: boolean;
 }
 
@@ -138,9 +140,196 @@ export function formatInlineMarkers(text: string): string {
   return out.join('\n');
 }
 
+/** Extract optional leading `[1/14]` progress badge from a question title. */
+export function extractQuestionProgress(raw: string): { progress: string | null; text: string } {
+  const m = raw.trim().match(/^\[(\d+\s*\/\s*\d+)\]\s*(.+)$/s);
+  if (!m) return { progress: null, text: raw.trim() };
+  return {
+    progress: m[1].replace(/\s+/g, ''),
+    text: m[2].trim(),
+  };
+}
+
+/** Detect and strip leading or trailing `(Recommended)` (plain or bold) from a choice label. */
+export function stripRecommendedTag(choice: string): { label: string; isRecommended: boolean } {
+  const raw = choice.trim();
+  const lead = raw.match(/^(?:\*\*)?\(recommended\)(?:\*\*)?\s*[-\u2014:]?\s*(.+)$/i);
+  if (lead) {
+    return { label: lead[1].trim(), isRecommended: true };
+  }
+  const trail = raw.match(/^(.+?)\s*[-\u2014:]?\s*(?:\*\*)?\(recommended\)(?:\*\*)?$/i);
+  if (trail) {
+    return { label: trail[1].trim(), isRecommended: true };
+  }
+  return { label: raw, isRecommended: false };
+}
+
+interface ParsedOptionLine {
+  family: 'bracket-num' | 'paren-num' | 'dot-num' | 'bracket-alpha' | 'paren-alpha';
+  ordinal: number;
+  text: string;
+}
+
+function parseOptionLine(line: string): ParsedOptionLine | null {
+  const bracketNum = line.match(/^\s*\[(\d+)\]\s+(.+)$/);
+  if (bracketNum) {
+    return { family: 'bracket-num', ordinal: Number(bracketNum[1]), text: bracketNum[2].trim() };
+  }
+  const parenNum = line.match(/^\s*(?:\((\d+)\)|(\d+)\))\s+(.+)$/);
+  if (parenNum) {
+    const n = Number(parenNum[1] ?? parenNum[2]);
+    return { family: 'paren-num', ordinal: n, text: parenNum[3].trim() };
+  }
+  const dotNum = line.match(/^\s*(\d+)\.\s+(.+)$/);
+  if (dotNum) {
+    return { family: 'dot-num', ordinal: Number(dotNum[1]), text: dotNum[2].trim() };
+  }
+  const bracketAlpha = line.match(/^\s*\[([A-Za-z])\]\s+(.+)$/);
+  if (bracketAlpha) {
+    return {
+      family: 'bracket-alpha',
+      ordinal: bracketAlpha[1].toLowerCase().charCodeAt(0) - 96,
+      text: bracketAlpha[2].trim(),
+    };
+  }
+  const parenAlpha = line.match(/^\s*(?:\(([A-Za-z])\)|([A-Za-z])\))\s+(.+)$/);
+  if (parenAlpha) {
+    const ch = (parenAlpha[1] ?? parenAlpha[2]).toLowerCase();
+    return {
+      family: 'paren-alpha',
+      ordinal: ch.charCodeAt(0) - 96,
+      text: parenAlpha[3].trim(),
+    };
+  }
+  return null;
+}
+
 /**
- * PRM-12 / 03 §6.5: Parse a fenced ```harness-question``` (or bare `harness-question`) block
- * from the last assistant message when shell is denied.
+ * Auto-detect a trailing plain-text multiple-choice question (e.g. `[1/14] …?\n\n[1] (Recommended) …\n[2] …`)
+ * from the last assistant message, with strict guards against fenced code blocks and ordinary numbered lists.
+ */
+export function parsePlainTextMultipleChoiceQuestion(markdown: string, sid: string): OpenAsk | null {
+  if (!markdown || !markdown.trim()) return null;
+
+  const rawLines = markdown.split(/\r?\n/);
+  // Track which lines live inside fenced code blocks so we never parse code snippets as choices
+  const inCode: boolean[] = new Array(rawLines.length).fill(false);
+  let fence = false;
+  for (let i = 0; i < rawLines.length; i++) {
+    if (/^\s*```/.test(rawLines[i])) {
+      fence = !fence;
+      inCode[i] = true;
+    } else {
+      inCode[i] = fence;
+    }
+  }
+
+  // Find the last non-empty line
+  let end = rawLines.length - 1;
+  while (end >= 0 && !rawLines[end].trim()) end -= 1;
+  if (end < 2 || inCode[end]) return null;
+
+  // Allow at most 1 short trailing footer line (e.g. "Reply with 1-3 or your own answer.")
+  let optEnd = end;
+  if (!parseOptionLine(rawLines[optEnd])) {
+    const footer = rawLines[optEnd].trim();
+    if (footer.length > 140) return null;
+    optEnd -= 1;
+    while (optEnd >= 0 && !rawLines[optEnd].trim()) optEnd -= 1;
+    if (optEnd < 1 || inCode[optEnd] || !parseOptionLine(rawLines[optEnd])) return null;
+  }
+
+  // Walk upward to collect the contiguous option block (skipping single blank lines between options)
+  const collected: { lineIdx: number; parsed: ParsedOptionLine }[] = [];
+  let cursor = optEnd;
+  while (cursor >= 0) {
+    if (inCode[cursor]) break;
+    const ln = rawLines[cursor];
+    if (!ln.trim()) {
+      // Allow a blank line only if the line above it is a matching sequential option
+      if (cursor - 1 >= 0 && !inCode[cursor - 1] && parseOptionLine(rawLines[cursor - 1])) {
+        cursor -= 1;
+        continue;
+      }
+      break;
+    }
+    const p = parseOptionLine(ln);
+    if (!p) break;
+    if (collected.length > 0) {
+      const nextOpt = collected[collected.length - 1].parsed;
+      if (p.family !== nextOpt.family || p.ordinal !== nextOpt.ordinal - 1) {
+        break;
+      }
+    }
+    collected.push({ lineIdx: cursor, parsed: p });
+    cursor -= 1;
+  }
+
+  collected.reverse();
+  if (collected.length < 2 || collected.length > 10) return null;
+  if (collected[0].parsed.ordinal !== 1) return null;
+
+  // Find the question prompt line(s) immediately above the first option
+  let qEnd = collected[0].lineIdx - 1;
+  while (qEnd >= 0 && !rawLines[qEnd].trim()) qEnd -= 1;
+  if (qEnd < 0 || inCode[qEnd]) return null;
+
+  // Gather up to 4 lines of the question paragraph above the options
+  let qStart = qEnd;
+  while (
+    qStart > 0 &&
+    qEnd - qStart < 3 &&
+    rawLines[qStart - 1].trim() &&
+    !inCode[qStart - 1] &&
+    !/^\s*#{1,6}\s/.test(rawLines[qStart - 1])
+  ) {
+    qStart -= 1;
+  }
+  const promptText = rawLines.slice(qStart, qEnd + 1).join('\n').trim();
+  if (!promptText) return null;
+
+  const firstFamily = collected[0].parsed.family;
+  const hasProgress = /^\[\d+\s*\/\s*\d+\]/.test(promptText);
+  const endsWithQuestion = /\?\s*$/.test(promptText);
+  const endsWithColon = /:\s*$/.test(promptText);
+
+  // Strict guard: dot-numbered and paren-numbered lists require an explicit question mark
+  // (or `[N/M]` progress header) so ordinary "How to fix:\n1. Step A\n2. Step B" lists never trigger.
+  if (firstFamily === 'dot-num' || firstFamily === 'paren-num' || firstFamily === 'paren-alpha') {
+    if (!endsWithQuestion && !hasProgress) return null;
+  } else {
+    // Bracketed options `[1] … [2] …` / `[A] … [B] …`
+    if (!endsWithQuestion && !endsWithColon && !hasProgress) return null;
+  }
+
+  const { progress, text: cleanQuestion } = extractQuestionProgress(promptText);
+  const choices = collected.map((c) => c.parsed.text);
+  let recommend: number | null = null;
+  for (let i = 0; i < choices.length; i++) {
+    if (stripRecommendedTag(choices[i]).isRecommended) {
+      recommend = i + 1;
+      break;
+    }
+  }
+
+  return {
+    rid: `fallback-${sid}`,
+    sid,
+    question: cleanQuestion,
+    choices,
+    from: '',
+    pid: 0,
+    created: Date.now(),
+    timeout: 0,
+    recommend,
+    progress,
+    fallback: true,
+  };
+}
+
+/**
+ * PRM-12 / 03 §6.5: Parse a fenced ```harness-question``` (or bare `harness-question`) block,
+ * or an auto-detected trailing plain-text multiple-choice question from the last assistant message.
  */
 export function parseReadOnlyFallbackQuestion(markdown: string, sid: string): OpenAsk | null {
   if (!markdown) return null;
@@ -154,7 +343,9 @@ export function parseReadOnlyFallbackQuestion(markdown: string, sid: string): Op
       body = bare[1].trim();
     }
   }
-  if (!body) return null;
+  if (!body) {
+    return parsePlainTextMultipleChoiceQuestion(markdown, sid);
+  }
 
   const lines = body.split(/\r?\n/);
   const qLines: string[] = [];
@@ -167,12 +358,13 @@ export function parseReadOnlyFallbackQuestion(markdown: string, sid: string): Op
       qLines.push(ln);
     }
   }
-  const question = qLines.join('\n').trim();
-  if (!question) return null;
+  const rawQuestion = qLines.join('\n').trim();
+  if (!rawQuestion) return null;
+  const { progress, text: question } = extractQuestionProgress(rawQuestion);
 
   let recommend: number | null = null;
   for (let i = 0; i < choices.length; i++) {
-    if (/\(recommended\)\s*$/i.test(choices[i])) {
+    if (stripRecommendedTag(choices[i]).isRecommended) {
       recommend = i + 1;
       break;
     }
@@ -188,6 +380,7 @@ export function parseReadOnlyFallbackQuestion(markdown: string, sid: string): Op
     created: Date.now(),
     timeout: 0,
     recommend,
+    progress,
     fallback: true,
   };
 }

@@ -469,6 +469,15 @@ pub fn run(workspace_arg: Option<String>) {
             let caption = format!("{} - Omega Agent", workspace_name(&ws_for_setup));
             let _ = win.set_title(&caption);
             #[cfg(windows)]
+            {
+                let app_wv = app.handle().clone();
+                let _ = win.with_webview(move |wv| {
+                    if let Ok(core_wv) = unsafe { wv.controller().CoreWebView2() } {
+                        crate::embed::attach_webview2_link_handlers(&core_wv, app_wv);
+                    }
+                });
+            }
+            #[cfg(windows)]
             if let Ok(hwnd) = win.hwnd() {
                 let _ = write_instance(&ws_for_setup, hwnd.0 as isize);
             }

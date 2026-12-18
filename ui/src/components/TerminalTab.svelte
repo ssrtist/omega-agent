@@ -26,6 +26,7 @@
 
   let hostEl: HTMLDivElement | undefined = $state();
   let chatInputEl: HTMLInputElement | undefined = $state();
+  let chatHistoryEl: HTMLDivElement | undefined = $state();
   let term: Terminal | null = null;
   let fit: FitAddon | null = null;
   let search: SearchAddon | null = null;
@@ -61,12 +62,50 @@
   let watchRegex = $state('');
   let watchActive = $state(false);
   let recentPlainText = '';
+  let pendingStart = $state(false);
+  let pendingStartedAt = $state(0);
+  let clockNow = $state(Date.now());
 
   let isPowerShellTab = $derived(shellKind === 'shell' || shellKind === 'skill');
   let chatConv = $derived(chatSessionId ? store.conversations[chatSessionId] : null);
+  let chatRunInfo = $derived(chatSessionId ? (store.runningSessions[chatSessionId] ?? null) : null);
+  let chatRunning = $derived(pendingStart || Boolean(chatRunInfo));
+  let chatPhase = $derived(chatRunInfo?.phase ?? (pendingStart ? 'Thinking…' : ''));
+  let chatElapsedLabel = $derived.by(() => {
+    if (!chatRunning) return '';
+    const started = chatRunInfo?.startedAt ?? (pendingStartedAt || clockNow);
+    const secs = Math.max(0, Math.floor((clockNow - started) / 1000));
+    const mins = Math.floor(secs / 60);
+    const rem = secs % 60;
+    return `${mins}:${String(rem).padStart(2, '0')}`;
+  });
   let chatItems = $derived(
-    chatConv ? foldEvents(chatConv.events, chatConv.streamingDelta, Boolean(chatSessionId && store.tabs.find((t) => t.id === chatSessionId)?.running)) : [],
+    chatConv ? foldEvents(chatConv.events, chatConv.streamingDelta, chatRunning) : [],
   );
+
+  // Tick elapsed timer & auto-scroll while Terminal Coach is working
+  $effect(() => {
+    if (!chatRunning) return;
+    clockNow = Date.now();
+    const id = setInterval(() => {
+      clockNow = Date.now();
+    }, 1000);
+    return () => clearInterval(id);
+  });
+
+  $effect(() => {
+    if (!chatExpanded || !chatHistoryEl) return;
+    // Touch reactive triggers so history scrolls smoothly on new messages/deltas/status
+    void chatItems.length;
+    void chatConv?.streamingDelta;
+    void chatRunning;
+    void chatPhase;
+    requestAnimationFrame(() => {
+      if (chatHistoryEl) {
+        chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+      }
+    });
+  });
 
   // Sync terminal theme with shell + app HC theme (TRM-03)
   $effect(() => {
@@ -118,11 +157,50 @@
     term?.focus();
   }
 
+  function onChatHistoryClick(e: MouseEvent) {
+    const target = e.target as HTMLElement | null;
+    const copyBtn = target?.closest<HTMLButtonElement>('[data-copy-code="1"]');
+    if (copyBtn) {
+      const code = copyBtn.closest('.code-wrap')?.querySelector('pre code')?.textContent ?? '';
+      navigator.clipboard?.writeText(code).catch(() => {});
+      store.showToast('Code copied.', 'ok');
+      return;
+    }
+    const link = target?.closest<HTMLAnchorElement>('a[href]');
+    if (link) {
+      e.preventDefault();
+      const href = link.getAttribute('href') ?? '';
+      const label = link.textContent?.trim() || undefined;
+      store.openLink(href, label, cwd, chatSessionId || tab.id);
+    }
+  }
+
+  function onChatHistoryContextMenu(e: MouseEvent) {
+    const target = e.target as HTMLElement | null;
+    const link = target?.closest<HTMLAnchorElement>('a[href]');
+    if (link) {
+      const href = link.getAttribute('href') ?? '';
+      const label = link.textContent?.trim() || undefined;
+      store.openLinkContextMenu(e, href, label, cwd, chatSessionId || tab.id);
+    }
+  }
+
+  async function stopTerminalChat() {
+    if (!chatSessionId) return;
+    pendingStart = false;
+    await call('stop', { id: chatSessionId }).catch((e) => {
+      store.showToast(`Could not stop Terminal Coach: ${String(e)}`, 'error');
+    });
+  }
+
   async function askTerminalChat(overrideQuestion?: string) {
     const q = (overrideQuestion ?? chatInput).trim();
-    if (!q) return;
+    if (!q || chatRunning) return;
     chatInput = '';
     chatExpanded = true;
+    pendingStart = true;
+    pendingStartedAt = Date.now();
+    clockNow = pendingStartedAt;
 
     const tail = includeTail ? readTailLines(store.terminalChatLines) : '';
     const prompt = buildTerminalChatPrompt(q, {
@@ -145,12 +223,20 @@
       acp: false,
       now: true,
     }).catch((e) => {
+      pendingStart = false;
       store.showToast(`Terminal Chat failed: ${String(e)}`, 'error');
       return null;
     });
 
     if (res?.id) {
       chatSessionId = res.id;
+      if (!store.runningSessions[res.id]) {
+        store.runningSessions = {
+          ...store.runningSessions,
+          [res.id]: { startedAt: pendingStartedAt, phase: 'Thinking…' },
+        };
+      }
+      pendingStart = false;
       store.tabs = store.tabs.map((t) =>
         t.id === tab.id ? { ...t, terminalChatSessionId: res.id } : t,
       );
@@ -170,6 +256,8 @@
           ],
         },
       };
+    } else {
+      pendingStart = false;
     }
   }
 
@@ -397,8 +485,14 @@
   {#if isPowerShellTab}
     <div class="tchat" style={chatExpanded ? `max-height:${chatHeightPct}%` : undefined}>
       {#if chatExpanded}
-        <div class="tc-history">
-          {#if chatItems.length === 0}
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <div
+          bind:this={chatHistoryEl}
+          class="tc-history"
+          onclick={onChatHistoryClick}
+          oncontextmenu={onChatHistoryContextMenu}
+        >
+          {#if chatItems.length === 0 && !chatRunning}
             <div class="tc-empty">Ask a question about the terminal output below.</div>
           {:else}
             {#each chatItems as it (it.id)}
@@ -426,6 +520,15 @@
                 </div>
               {/if}
             {/each}
+            {#if chatRunning}
+              <div class="tc-working" role="status" aria-live="polite">
+                <span class="tc-pulse" aria-hidden="true"></span>
+                <span class="tc-phase">{chatPhase || 'Working…'}</span>
+                {#if chatElapsedLabel}
+                  <span class="tc-elapsed mono">{chatElapsedLabel}</span>
+                {/if}
+              </div>
+            {/if}
           {/if}
         </div>
       {/if}
@@ -471,9 +574,15 @@
             }
           }}
         />
-        <button type="button" class="tc-btn primary" disabled={!chatInput.trim()} onclick={() => askTerminalChat()}>
-          Ask
-        </button>
+        {#if chatRunning}
+          <button type="button" class="tc-btn danger" title="Stop Terminal Coach" onclick={() => stopTerminalChat()}>
+            ■ Stop
+          </button>
+        {:else}
+          <button type="button" class="tc-btn primary" disabled={!chatInput.trim()} onclick={() => askTerminalChat()}>
+            Ask
+          </button>
+        {/if}
         <button
           type="button"
           class="tc-btn"
@@ -486,8 +595,10 @@
         <button
           type="button"
           class="tc-btn"
+          class:active={chatRunning}
           onclick={() => (chatExpanded = !chatExpanded)}
         >
+          {#if chatRunning}<span class="tc-pulse inline" aria-hidden="true"></span>{/if}
           {chatExpanded ? '▾ Chat' : '▴ Chat'}
         </button>
       </div>
@@ -650,6 +761,52 @@
   .tc-btn.active {
     border-color: var(--acc);
     color: var(--acc);
+  }
+  .tc-btn.danger {
+    border-color: var(--err);
+    color: var(--err);
+    background: color-mix(in srgb, var(--err) 10%, var(--bg));
+  }
+  .tc-working {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 8px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--acc) 10%, var(--panel));
+    border: 1px solid color-mix(in srgb, var(--acc) 35%, var(--line));
+    font-size: 11.5px;
+    color: var(--fg);
+    align-self: flex-start;
+  }
+  .tc-phase {
+    font-weight: 500;
+  }
+  .tc-elapsed {
+    color: var(--dim);
+    font-size: 11px;
+  }
+  .tc-pulse {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--acc);
+    display: inline-block;
+    animation: tcPulse 1.1s ease-in-out infinite;
+  }
+  .tc-pulse.inline {
+    margin-right: 4px;
+    vertical-align: middle;
+  }
+  @keyframes tcPulse {
+    0%, 100% {
+      opacity: 0.35;
+      transform: scale(0.85);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.15);
+    }
   }
   .tc-watch {
     display: flex;

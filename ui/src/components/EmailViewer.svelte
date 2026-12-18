@@ -58,8 +58,21 @@
         store.showToast(`Not opened (unsupported link): ${href.slice(0, 60)}`, 'warn');
       }
     };
+    const onContextMenu = (e: Event) => {
+      const me = e as MouseEvent;
+      const a = (me.target as HTMLElement | null)?.closest('a');
+      if (!a) return;
+      const href = a.getAttribute('href') || '';
+      if (/^(https?:|mailto:)/i.test(href)) {
+        store.openLinkContextMenu(me, href, a.textContent?.trim() || undefined);
+      }
+    };
     root.addEventListener('click', onClick);
-    return () => root.removeEventListener('click', onClick);
+    root.addEventListener('contextmenu', onContextMenu);
+    return () => {
+      root.removeEventListener('click', onClick);
+      root.removeEventListener('contextmenu', onContextMenu);
+    };
   });
 
   async function saveAsText() {

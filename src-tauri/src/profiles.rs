@@ -19,7 +19,7 @@ pub const DEFAULT_STARTUP_PROMPT: &str =
 
 /// Built-in engine rules injected via `agy acp` `_meta.antigravity.systemPrompt.append` (`RUL-01..04`).
 pub const RULE_ASK_BRIDGE: &str =
-    "When you need clarification from the user, run `omega-ask` with a clear question and optional `--choices` instead of stopping mid-task.";
+    "When you need clarification or want to ask a multiple-choice question, run `omega-ask \"<question>\" \"<choice 1>\" \"<choice 2>\" --recommend 1` (or `--choices \"<choice 1>\" \"<choice 2>\"`) so Omega Agent shows an interactive Question Card instead of printing plain-text numbered lists or stopping mid-task.";
 pub const RULE_ASK_READONLY: &str =
     "In Read-only sessions, end your reply with a fenced ```harness-question``` JSON block when you need the user to pick an option.";
 pub const RULE_ASK_UNATTENDED: &str =
