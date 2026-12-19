@@ -5,7 +5,6 @@
     GUIDE_SECTIONS,
     type ArtifactEntry,
   } from '../lib/artifacts.ts';
-  import { toEmbeddedWebviewBounds } from '../lib/layout.ts';
   import { renderMarkdown } from '../lib/md.ts';
   import { foldEvents } from '../lib/model.ts';
   import { store } from '../lib/store.svelte.ts';
@@ -174,7 +173,15 @@
       if (!browserHostEl) return null;
       const r = browserHostEl.getBoundingClientRect();
       if (r.width < 20 || r.height < 20) return null;
-      return toEmbeddedWebviewBounds(r, store.zoom);
+      return {
+        x: r.left,
+        y: r.top,
+        w: r.width,
+        h: r.height,
+        vw: window.innerWidth,
+        vh: window.innerHeight,
+        dpr: window.devicePixelRatio || 1,
+      };
     };
 
     const syncShow = () => {
@@ -183,10 +190,7 @@
       embedSeq += 1;
       embedAction('show', {
         url: art.value,
-        x: b.x,
-        y: b.y,
-        w: b.w,
-        h: b.h,
+        ...b,
         seq: embedSeq,
       }).catch(() => {});
     };

@@ -3,7 +3,10 @@
 use crate::preview;
 use serde_json::{json, Value};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl};
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
+    Position, Rect, Size, WebviewBuilder, WebviewUrl,
+};
 
 /// Wire WebView2 `NewWindowRequested` and `ContextMenuRequested` on Windows so:
 /// 1) Any new-window request (`target="_blank"`, middle-click, or native "Open link in new window")
@@ -238,6 +241,68 @@ fn ensure_http_url(raw: &str) -> Result<tauri::Url, String> {
     Ok(parsed)
 }
 
+/// Resolve DOM bounding rect `(x, y, w, h)` into exact `(Position, Size)` for the embedded child webview.
+/// When `(vw, vh)` (DOM `window.innerWidth`/`innerHeight`) and `client_phys` (`main_win.inner_size()`)
+/// are provided, scales directly into physical pixels — automatically accounting for OS DPI scaling,
+/// Windows Accessibility `TextScaleFactor`, and WebView2 native zoom.
+fn resolve_child_bounds(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    vw: Option<f64>,
+    vh: Option<f64>,
+    dpr: Option<f64>,
+    client_phys: Option<(u32, u32)>,
+    min_dim: f64,
+) -> (Position, Size) {
+    if let (Some(vw), Some(vh), Some((cw, ch))) = (vw, vh, client_phys) {
+        if vw.is_finite() && vh.is_finite() && vw > 1.0 && vh > 1.0 && cw > 0 && ch > 0 {
+            let sx = (cw as f64) / vw;
+            let sy = (ch as f64) / vh;
+            let px = (x * sx).round() as i32;
+            let py = (y * sy).round() as i32;
+            let pw = (w * sx).round().max(min_dim) as u32;
+            let ph = (h * sy).round().max(min_dim) as u32;
+            return (
+                Position::Physical(PhysicalPosition::new(px, py)),
+                Size::Physical(PhysicalSize::new(pw, ph)),
+            );
+        }
+    }
+    if let Some(d) = dpr {
+        if d.is_finite() && d > 0.1 {
+            let px = (x * d).round() as i32;
+            let py = (y * d).round() as i32;
+            let pw = (w * d).round().max(min_dim) as u32;
+            let ph = (h * d).round().max(min_dim) as u32;
+            return (
+                Position::Physical(PhysicalPosition::new(px, py)),
+                Size::Physical(PhysicalSize::new(pw, ph)),
+            );
+        }
+    }
+    (
+        Position::Logical(LogicalPosition::new(x, y)),
+        Size::Logical(LogicalSize::new(w.max(min_dim), h.max(min_dim))),
+    )
+}
+
+fn bounds_from_args(app: &AppHandle, args: &Value, min_dim: f64) -> (Position, Size) {
+    let x = args.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let y = args.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let w = args.get("w").and_then(|v| v.as_f64()).unwrap_or(400.0);
+    let h = args.get("h").and_then(|v| v.as_f64()).unwrap_or(400.0);
+    let vw = args.get("vw").and_then(|v| v.as_f64());
+    let vh = args.get("vh").and_then(|v| v.as_f64());
+    let dpr = args.get("dpr").and_then(|v| v.as_f64());
+    let client_phys = app
+        .get_window("main")
+        .and_then(|win| win.inner_size().ok())
+        .map(|s| (s.width, s.height));
+    resolve_child_bounds(x, y, w, h, vw, vh, dpr, client_phys, min_dim)
+}
+
 pub fn handle_embed(app: &AppHandle, action: &str, args: &Value) -> Result<Value, String> {
     match action {
         "show" => {
@@ -246,10 +311,7 @@ pub fn handle_embed(app: &AppHandle, action: &str, args: &Value) -> Result<Value
                 .and_then(|v| v.as_str())
                 .ok_or("missing url")?;
             let parsed = ensure_http_url(url_str)?;
-            let x = args.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let y = args.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let w = args.get("w").and_then(|v| v.as_f64()).unwrap_or(400.0).max(40.0);
-            let h = args.get("h").and_then(|v| v.as_f64()).unwrap_or(400.0).max(40.0);
+            let (position, size) = bounds_from_args(app, args, 40.0);
             let seq = args.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
             let epoch = args.get("epoch").and_then(|v| v.as_u64()).unwrap_or(0);
 
@@ -298,8 +360,7 @@ pub fn handle_embed(app: &AppHandle, action: &str, args: &Value) -> Result<Value
             let _ = app.emit("sh", json!({ "kind": "embed-loading", "url": url_str, "gen": gen }));
 
             if let Some(child) = app.get_webview(CHILD_LABEL) {
-                let _ = child.set_position(LogicalPosition::new(x, y));
-                let _ = child.set_size(LogicalSize::new(w, h));
+                let _ = child.set_bounds(Rect { position, size });
                 if !reused {
                     let _ = child.navigate(parsed);
                 }
@@ -336,11 +397,7 @@ pub fn handle_embed(app: &AppHandle, action: &str, args: &Value) -> Result<Value
                 if let Some(ref css) = hide_css_opt {
                     builder = builder.initialization_script(&hide_css_script(css));
                 }
-                let child_res = main_win.add_child(
-                    builder,
-                    LogicalPosition::new(x, y),
-                    LogicalSize::new(w, h),
-                );
+                let child_res = main_win.add_child(builder, position, size);
                 #[cfg(windows)]
                 if let Ok(child_wv) = child_res {
                     let app_wv = app.clone();
@@ -359,13 +416,9 @@ pub fn handle_embed(app: &AppHandle, action: &str, args: &Value) -> Result<Value
             Ok(json!({ "reused": reused, "pending": !reused, "gen": gen }))
         }
         "bounds" => {
-            let x = args.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let y = args.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let w = args.get("w").and_then(|v| v.as_f64()).unwrap_or(400.0).max(1.0);
-            let h = args.get("h").and_then(|v| v.as_f64()).unwrap_or(400.0).max(1.0);
+            let (position, size) = bounds_from_args(app, args, 1.0);
             if let Some(child) = app.get_webview(CHILD_LABEL) {
-                let _ = child.set_position(LogicalPosition::new(x, y));
-                let _ = child.set_size(LogicalSize::new(w, h));
+                let _ = child.set_bounds(Rect { position, size });
             }
             Ok(json!({ "ok": true }))
         }
@@ -455,5 +508,40 @@ mod tests {
         assert!(validate_hide_css("header, nav { display: none !important; }").is_ok());
         assert!(validate_hide_css("@import 'evil.css';").is_err());
         assert!(validate_hide_css("body { background: url(https://x); }").is_err());
+    }
+
+    #[test]
+    fn resolve_child_bounds_handles_text_scale_and_zoom_via_viewport_ratio() {
+        // Real BLACKAMD case: 2560x1392 client @ 1.00x DPI, 125% TextScaleFactor, 0.90x zoom -> dpr=1.125
+        let vw = 2560.0 / 1.125;
+        let vh = 1392.0 / 1.125;
+        let (pos, sz) = resolve_child_bounds(
+            vw - 888.8889,
+            606.6667,
+            888.8889,
+            605.5556,
+            Some(vw),
+            Some(vh),
+            Some(1.125),
+            Some((2560, 1392)),
+            40.0,
+        );
+        assert_eq!(pos, Position::Physical(PhysicalPosition::new(1560, 683)));
+        assert_eq!(sz, Size::Physical(PhysicalSize::new(1000, 681)));
+
+        // DPR fallback when client_phys unavailable
+        let (pos2, sz2) = resolve_child_bounds(
+            800.0,
+            100.0,
+            400.0,
+            500.0,
+            None,
+            None,
+            Some(1.5),
+            None,
+            1.0,
+        );
+        assert_eq!(pos2, Position::Physical(PhysicalPosition::new(1200, 150)));
+        assert_eq!(sz2, Size::Physical(PhysicalSize::new(600, 750)));
     }
 }
