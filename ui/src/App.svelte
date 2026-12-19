@@ -613,49 +613,46 @@
         store.closeLinkContextMenu();
       }}
     ></div>
-    <div
-      class="link-ctx-menu cz"
-      role="menu"
-      aria-label="Link actions"
-      style={`left:${lcm.x}px;top:${lcm.y}px`}
-    >
-      <button
-        type="button"
-        class="link-ctx-item"
-        role="menuitem"
-        onclick={() => {
-          const item = lcm;
-          store.closeLinkContextMenu();
-          store.openOutsideOfOmega(item.href, item.cwd);
-        }}
-      >
-        <span>↗ Open outside of Omega</span>
-      </button>
-      <button
-        type="button"
-        class="link-ctx-item"
-        role="menuitem"
-        onclick={() => {
-          const item = lcm;
-          store.closeLinkContextMenu();
-          store.openLink(item.href, item.label, item.cwd, item.sessionId);
-        }}
-      >
-        <span>◫ Open in Right Pane</span>
-      </button>
-      <button
-        type="button"
-        class="link-ctx-item"
-        role="menuitem"
-        onclick={() => {
-          const href = lcm.href;
-          store.closeLinkContextMenu();
-          navigator.clipboard?.writeText(href).catch(() => {});
-          store.showToast('Link copied.', 'ok');
-        }}
-      >
-        <span>⧉ Copy link</span>
-      </button>
+    <div class="link-ctx-anchor" style={`left:${lcm.x}px;top:${lcm.y}px`}>
+      <div class="link-ctx-menu cz" role="menu" aria-label="Link actions">
+        <button
+          type="button"
+          class="link-ctx-item"
+          role="menuitem"
+          onclick={() => {
+            const item = lcm;
+            store.closeLinkContextMenu();
+            store.openOutsideOfOmega(item.href, item.cwd);
+          }}
+        >
+          <span>↗ Open outside of Omega</span>
+        </button>
+        <button
+          type="button"
+          class="link-ctx-item"
+          role="menuitem"
+          onclick={() => {
+            const item = lcm;
+            store.closeLinkContextMenu();
+            store.openLink(item.href, item.label, item.cwd, item.sessionId);
+          }}
+        >
+          <span>◫ Open in Right Pane</span>
+        </button>
+        <button
+          type="button"
+          class="link-ctx-item"
+          role="menuitem"
+          onclick={() => {
+            const href = lcm.href;
+            store.closeLinkContextMenu();
+            navigator.clipboard?.writeText(href).catch(() => {});
+            store.showToast('Link copied.', 'ok');
+          }}
+        >
+          <span>⧉ Copy link</span>
+        </button>
+      </div>
     </div>
   {/if}
 
@@ -895,9 +892,11 @@
     inset: 0;
     z-index: 440;
   }
-  .link-ctx-menu {
+  .link-ctx-anchor {
     position: fixed;
     z-index: 450;
+  }
+  .link-ctx-menu {
     min-width: 210px;
     padding: 4px;
     border-radius: 6px;

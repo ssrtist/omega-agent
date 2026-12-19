@@ -5,6 +5,7 @@
     GUIDE_SECTIONS,
     type ArtifactEntry,
   } from '../lib/artifacts.ts';
+  import { toEmbeddedWebviewBounds } from '../lib/layout.ts';
   import { renderMarkdown } from '../lib/md.ts';
   import { foldEvents } from '../lib/model.ts';
   import { store } from '../lib/store.svelte.ts';
@@ -141,6 +142,18 @@
   // Hide embedded child WebView2 whenever overlays/modals/drag/other tabs are active (03 §12)
   $effect(() => {
     const art = activeArtifact;
+    const zoom = store.zoom;
+    // Touch reactive layout dependencies so non-resize position shifts (left pane, ribbon, banners, chips) re-sync bounds
+    void store.winWidth;
+    void store.winHeight;
+    void store.leftWidth;
+    void store.rightWidth;
+    void store.leftRail;
+    void store.ribbonCollapsed;
+    void store.ribbonMode;
+    void store.artifactList.length;
+    void store.accountConflict;
+
     const shouldShowWeb =
       !collapsedEdge &&
       store.rightTab === 'artifacts' &&
@@ -157,31 +170,49 @@
       return;
     }
 
-    const syncShow = () => {
-      if (!browserHostEl) return;
+    const measureBounds = () => {
+      if (!browserHostEl) return null;
       const r = browserHostEl.getBoundingClientRect();
-      if (r.width < 20 || r.height < 20) return;
+      if (r.width < 20 || r.height < 20) return null;
+      return toEmbeddedWebviewBounds(r, store.zoom);
+    };
+
+    const syncShow = () => {
+      const b = measureBounds();
+      if (!b) return;
       embedSeq += 1;
       embedAction('show', {
         url: art.value,
-        x: r.left,
-        y: r.top,
-        w: r.width,
-        h: r.height,
+        x: b.x,
+        y: b.y,
+        w: b.w,
+        h: b.h,
         seq: embedSeq,
       }).catch(() => {});
     };
 
+    const syncBounds = () => {
+      const b = measureBounds();
+      if (!b) return;
+      embedAction('bounds', b).catch(() => {});
+    };
+
+    // Wait a frame when layout/zoom just changed so bounding rect reflects final reflow
+    void zoom;
     syncShow();
-    const ro = new ResizeObserver(() => {
-      if (!browserHostEl) return;
-      const r = browserHostEl.getBoundingClientRect();
-      if (r.width < 20 || r.height < 20) return;
-      embedAction('bounds', { x: r.left, y: r.top, w: r.width, h: r.height }).catch(() => {});
-    });
+    const rafId = requestAnimationFrame(syncBounds);
+
+    const ro = new ResizeObserver(syncBounds);
     ro.observe(browserHostEl);
+    if (document.documentElement) {
+      ro.observe(document.documentElement);
+    }
+    window.addEventListener('resize', syncBounds);
+
     return () => {
+      cancelAnimationFrame(rafId);
       ro.disconnect();
+      window.removeEventListener('resize', syncBounds);
       embedAction('hide').catch(() => {});
     };
   });

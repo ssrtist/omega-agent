@@ -183,3 +183,47 @@ export function stepZoom(current: number, dir: 1 | -1): number {
   const next = Math.min(ZOOM_STEPS.length - 1, Math.max(0, best + dir));
   return ZOOM_STEPS[next];
 }
+
+/**
+ * Convert an element's DOM `getBoundingClientRect()` (in zoomed viewport CSS pixels)
+ * to Tauri window logical DIP coordinates for `LogicalPosition` / `LogicalSize`.
+ * When native WebView2 zoom is `z`, `1` DOM CSS pixel equals `z` window logical DIPs.
+ */
+export function toEmbeddedWebviewBounds(
+  rect: { left: number; top: number; width: number; height: number },
+  zoom: number,
+): { x: number; y: number; w: number; h: number } {
+  const z = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  return {
+    x: Math.round(rect.left * z),
+    y: Math.round(rect.top * z),
+    w: Math.max(1, Math.round(rect.width * z)),
+    h: Math.max(1, Math.round(rect.height * z)),
+  };
+}
+
+/**
+ * Clamp a `position: fixed` anchor in unzoomed viewport CSS pixels so an inner `.cz`
+ * (`zoom: 1 / appZoom`) menu of logical size `menuW × menuH` stays inside the viewport
+ * while anchoring its top-left corner directly at `(clientX, clientY)`.
+ */
+export function clampContextMenuPos(
+  clientX: number,
+  clientY: number,
+  viewportW: number,
+  viewportH: number,
+  menuW: number,
+  menuH: number,
+  zoom: number,
+  margin = 8,
+): { x: number; y: number } {
+  const z = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const effW = menuW / z;
+  const effH = menuH / z;
+  const maxX = Math.max(margin, viewportW - effW - margin);
+  const maxY = Math.max(margin, viewportH - effH - margin);
+  return {
+    x: Math.round(Math.max(margin, Math.min(clientX, maxX))),
+    y: Math.round(Math.max(margin, Math.min(clientY, maxY))),
+  };
+}

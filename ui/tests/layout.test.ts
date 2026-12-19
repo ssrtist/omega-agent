@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   applyLayoutPreset,
   CENTER_KEEP,
+  clampContextMenuPos,
   clampLeftWidth,
   computeLayout,
   cycleLayoutPreset,
@@ -10,6 +11,7 @@ import {
   DEFAULT_RIGHT_WIDTH,
   getBreakpoint,
   stepZoom,
+  toEmbeddedWebviewBounds,
 } from '../src/lib/layout.ts';
 import { isFeatureVisible, isWorkTypeVisibleInMode } from '../src/lib/uimode.ts';
 
@@ -85,4 +87,29 @@ test('THM-04: zoom steps stay within 80%..175%', () => {
   assert.equal(stepZoom(1.0, -1), 0.9);
   assert.equal(stepZoom(0.8, -1), 0.8);
   assert.equal(stepZoom(1.75, 1), 1.75);
+});
+
+test('Zoom-aware coordinate conversion for embedded WebView2 bounds and context menu anchor', () => {
+  // At zoom=0.9, a logical 1600x960 window has DOM viewport ~1777.8x1066.7 CSS px.
+  // A right pane at logical (1150, 180, 450, 750) reports getBoundingClientRect / 0.9.
+  const b09 = toEmbeddedWebviewBounds(
+    { left: 1150 / 0.9, top: 180 / 0.9, width: 450 / 0.9, height: 750 / 0.9 },
+    0.9,
+  );
+  assert.deepEqual(b09, { x: 1150, y: 180, w: 450, h: 750 });
+
+  const b125 = toEmbeddedWebviewBounds({ left: 800, top: 120, width: 320, height: 600 }, 1.25);
+  assert.deepEqual(b125, { x: 1000, y: 150, w: 400, h: 750 });
+
+  const b100 = toEmbeddedWebviewBounds({ left: 900, top: 150, width: 400, height: 700 }, 1.0);
+  assert.deepEqual(b100, { x: 900, y: 150, w: 400, h: 700 });
+
+  // Context menu anchor stays directly at cursor when away from viewport edges
+  const mid = clampContextMenuPos(900, 600, 1778, 1067, 220, 112, 0.9);
+  assert.deepEqual(mid, { x: 900, y: 600 });
+
+  // Near right/bottom edge at zoom=0.9, effective menu footprint is 220/0.9 ≈ 244.4 x 112/0.9 ≈ 124.4
+  const edge = clampContextMenuPos(1760, 1050, 1778, 1067, 220, 112, 0.9);
+  assert.equal(edge.x, Math.round(1778 - 220 / 0.9 - 8));
+  assert.equal(edge.y, Math.round(1067 - 112 / 0.9 - 8));
 });

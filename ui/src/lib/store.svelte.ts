@@ -17,6 +17,7 @@ import type { CommandContext } from './commands.ts';
 import { classifyError, type ClassifiedError } from './errors.ts';
 import {
   applyLayoutPreset,
+  clampContextMenuPos,
   clampLeftWidth,
   clampRightWidth,
   computeLayout,
@@ -2009,12 +2010,9 @@ class AppStore {
   ): void {
     e.preventDefault();
     e.stopPropagation();
-    const menuW = 220;
-    const menuH = 112;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-    const x = Math.max(8, Math.min(e.clientX, vw - menuW - 8));
-    const y = Math.max(8, Math.min(e.clientY, vh - menuH - 8));
+    const { x, y } = clampContextMenuPos(e.clientX, e.clientY, vw, vh, 220, 112, this.zoom);
     this.closeAllMenus();
     this.linkContextMenu = { x, y, href, label, cwd, sessionId };
   }
@@ -2358,10 +2356,10 @@ class AppStore {
   }
 
   async applyZoom(factor: number, save = true): Promise<void> {
+    await embedAction('hide').catch(() => {});
     const applied = await setNativeZoom(factor).catch(() => factor);
     this.zoom = applied;
     this.applyDomTheme();
-    await embedAction('hide').catch(() => {});
     if (save) this.scheduleSaveGlobal();
   }
 
