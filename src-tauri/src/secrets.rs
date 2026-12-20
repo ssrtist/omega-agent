@@ -203,6 +203,28 @@ pub fn write_secret(type_id: &str, name: &str, raw_value: &str) -> Result<String
         }
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("/usr/bin/security")
+            .args([
+                "add-generic-password",
+                "-U",
+                "-a",
+                CRED_USER,
+                "-s",
+                &target,
+                "-w",
+                trimmed,
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|e| format!("Could not invoke macOS Keychain: {e}"))?;
+        if !status.success() {
+            return Err("Could not save secret in macOS Keychain.".to_string());
+        }
+    }
+
     Ok(secret_fingerprint(trimmed))
 }
 
@@ -256,8 +278,24 @@ fn read_secret_target(target: &str) -> Option<String> {
             Some(val)
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
+        let out = std::process::Command::new("/usr/bin/security")
+            .args(["find-generic-password", "-a", CRED_USER, "-s", target, "-w"])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let val = String::from_utf8_lossy(&out.stdout)
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        if val.is_empty() { None } else { Some(val) }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = target;
         None
     }
 }
@@ -276,6 +314,14 @@ pub fn delete_secret(type_id: &str, name: &str) {
         unsafe {
             let target_w = to_wide(&target);
             let _ = CredDeleteW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("/usr/bin/security")
+                .args(["delete-generic-password", "-a", CRED_USER, "-s", &target])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
         }
     }
 }
@@ -321,7 +367,42 @@ pub fn read_raw_cred(target: &str) -> Option<RawCred> {
             Some(RawCred { user_name, bytes })
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("/usr/bin/security")
+            .args(["find-generic-password", "-s", target, "-w"])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let raw_str = String::from_utf8_lossy(&out.stdout)
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        if raw_str.is_empty() {
+            return None;
+        }
+        let bytes = raw_str.into_bytes();
+        // Best-effort account attribute lookup
+        let user_name = std::process::Command::new("/usr/bin/security")
+            .args(["find-generic-password", "-s", target])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .and_then(|o| {
+                let txt = String::from_utf8_lossy(&o.stdout);
+                txt.lines().find_map(|line| {
+                    let t = line.trim();
+                    t.strip_prefix("\"acct\"<blob>=\"")
+                        .and_then(|r| r.strip_suffix('"'))
+                        .map(String::from)
+                })
+            })
+            .unwrap_or_else(|| CRED_USER.to_string());
+        Some(RawCred { user_name, bytes })
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = target;
         None
@@ -376,6 +457,34 @@ pub fn write_raw_cred(target: &str, user_name: &str, bytes: &[u8]) -> Result<(),
             return Err("Could not save credential in Windows Credential Manager.".to_string());
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        let effective_user = if user_name.trim().is_empty() {
+            CRED_USER
+        } else {
+            user_name
+        };
+        let val = String::from_utf8(bytes.to_vec())
+            .map_err(|_| "macOS Keychain raw credential must be valid UTF-8.".to_string())?;
+        let status = std::process::Command::new("/usr/bin/security")
+            .args([
+                "add-generic-password",
+                "-U",
+                "-a",
+                effective_user,
+                "-s",
+                target,
+                "-w",
+                &val,
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|e| format!("Could not invoke macOS Keychain: {e}"))?;
+        if !status.success() {
+            return Err("Could not save credential in macOS Keychain.".to_string());
+        }
+    }
     Ok(())
 }
 
@@ -392,6 +501,14 @@ pub fn delete_raw_cred(target: &str) {
     unsafe {
         let target_w = to_wide(target);
         let _ = CredDeleteW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("/usr/bin/security")
+            .args(["delete-generic-password", "-s", target])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
     }
 }
 

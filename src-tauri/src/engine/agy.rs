@@ -278,17 +278,39 @@ impl AgyBackend {
     }
 
     fn find_on_path(bin: &str) -> Option<PathBuf> {
-        let path_var = std::env::var_os("PATH")?;
+        #[cfg(windows)]
         let candidates: Vec<String> = if bin.to_lowercase().ends_with(".exe") {
             vec![bin.to_string()]
         } else {
             vec![format!("{bin}.exe"), bin.to_string()]
         };
-        for dir in std::env::split_paths(&path_var) {
-            for c in &candidates {
-                let full = dir.join(c);
-                if full.is_file() {
-                    return Some(full);
+        #[cfg(not(windows))]
+        let candidates: Vec<String> = vec![bin.trim_end_matches(".exe").to_string()];
+
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                for c in &candidates {
+                    let full = dir.join(c);
+                    if full.is_file() {
+                        return Some(full);
+                    }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let home = crate::config::user_home();
+            let extra_dirs = [
+                home.join(".local").join("bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+            ];
+            for dir in extra_dirs {
+                for c in &candidates {
+                    let full = dir.join(c);
+                    if full.is_file() {
+                        return Some(full);
+                    }
                 }
             }
         }
@@ -331,7 +353,14 @@ impl EngineBackend for AgyBackend {
     }
 
     fn binary_name(&self) -> &'static str {
-        "agy.exe"
+        #[cfg(windows)]
+        {
+            "agy.exe"
+        }
+        #[cfg(not(windows))]
+        {
+            "agy"
+        }
     }
 
     fn home_dir(&self) -> PathBuf {
@@ -360,7 +389,7 @@ impl EngineBackend for AgyBackend {
                 version: None,
                 version_ok: false,
                 min_version: min_str,
-                error: Some("agy.exe not found on PATH".to_string()),
+                error: Some(format!("{} not found on PATH", self.binary_name())),
             };
         };
 
@@ -400,7 +429,7 @@ impl EngineBackend for AgyBackend {
     fn list_models(&self, configured_path: &str) -> Result<Vec<ModelInfo>, String> {
         let info = self.resolve(configured_path);
         if !info.found {
-            return Err(info.error.unwrap_or_else(|| "agy.exe not found".into()));
+            return Err(info.error.unwrap_or_else(|| format!("{} not found", self.binary_name())));
         }
         let out = Self::run_quiet(Path::new(&info.path), &["models"])?;
         Ok(Self::parse_models_output(&out))
@@ -409,7 +438,7 @@ impl EngineBackend for AgyBackend {
     fn read_usage(&self, configured_path: &str) -> Result<Vec<UsageBucket>, String> {
         let info = self.resolve(configured_path);
         if !info.found {
-            return Err(info.error.unwrap_or_else(|| "agy.exe not found".into()));
+            return Err(info.error.unwrap_or_else(|| format!("{} not found", self.binary_name())));
         }
         let out = Self::run_quiet(Path::new(&info.path), &["usage"])?;
         Ok(Self::parse_usage_output(&out))

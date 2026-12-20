@@ -550,7 +550,7 @@ pub fn list_folder(raw_path: &str, show_hidden: bool) -> Value {
     })
 }
 
-fn is_hidden_entry(path: &Path, name: &str) -> bool {
+fn is_hidden_entry(#[allow(unused_variables)] path: &Path, name: &str) -> bool {
     if name.starts_with('.') {
         return true;
     }
@@ -916,6 +916,8 @@ pub fn read_media_range(raw_uri_path: &str, range_header: Option<&str>) -> Resul
     let decoded = percent_decode(trimmed);
     let normalized = if cfg!(windows) && decoded.as_bytes().get(1) == Some(&b':') {
         decoded.replace('/', "\\")
+    } else if cfg!(not(windows)) && !decoded.starts_with('/') {
+        format!("/{decoded}")
     } else {
         decoded
     };
@@ -1007,6 +1009,21 @@ pub fn reveal_in_explorer(path: &str) -> Result<(), String> {
         }
         cmd.spawn().map_err(|e| e.to_string())?;
     }
+    #[cfg(target_os = "macos")]
+    {
+        let p = PathBuf::from(path);
+        let mut cmd = Command::new("/usr/bin/open");
+        if p.is_file() {
+            cmd.arg("-R").arg(&p);
+        } else {
+            cmd.arg(&p);
+        }
+        cmd.spawn().map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = path;
+    }
     Ok(())
 }
 
@@ -1030,7 +1047,7 @@ fn percent_decode_str(raw: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
 }
 
-/// Normalize `file:///` and `file://` URIs to native Windows paths for `ShellExecuteW`,
+/// Normalize `file:///` and `file://` URIs to native OS paths,
 /// leaving `http://`, `https://`, `mailto:`, and native paths intact.
 pub fn normalize_external_target(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -1039,16 +1056,29 @@ pub fn normalize_external_target(raw: &str) -> String {
         let rest = &trimmed[8..];
         let without_frag = rest.split(['#', '?']).next().unwrap_or(rest);
         let decoded = percent_decode_str(without_frag);
+        #[cfg(windows)]
         return decoded.replace('/', "\\");
+        #[cfg(not(windows))]
+        {
+            if decoded.starts_with('/') {
+                return decoded;
+            }
+            return format!("/{decoded}");
+        }
     }
     if lower.starts_with("file://") {
         let rest = &trimmed[7..];
         let without_frag = rest.split(['#', '?']).next().unwrap_or(rest);
         let decoded = percent_decode_str(without_frag);
-        if decoded.starts_with('/') {
-            return decoded.trim_start_matches('/').replace('/', "\\");
+        #[cfg(windows)]
+        {
+            if decoded.starts_with('/') {
+                return decoded.trim_start_matches('/').replace('/', "\\");
+            }
+            return format!("\\\\{}", decoded.replace('/', "\\"));
         }
-        return format!("\\\\{}", decoded.replace('/', "\\"));
+        #[cfg(not(windows))]
+        return decoded;
     }
     trimmed.to_string()
 }
@@ -1102,6 +1132,13 @@ pub fn open_external(target: &str) -> Result<(), String> {
         if rc <= 32 {
             return Err(format!("ShellExecuteW failed (code {rc}) for '{normalized}'."));
         }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("/usr/bin/open")
+            .arg(&normalized)
+            .spawn()
+            .map_err(|e| format!("open failed for '{normalized}': {e}"))?;
     }
     Ok(())
 }
@@ -1164,14 +1201,28 @@ mod tests {
         assert_eq!(slice.bytes, b"TEST");
 
         // External target normalization & program/script detection
-        assert_eq!(
-            normalize_external_target("file:///C:/Users/kenny/my%20file.json"),
-            r"C:\Users\kenny\my file.json"
-        );
-        assert_eq!(
-            normalize_external_target("file:///C:/working/a.md#L10-L20"),
-            r"C:\working\a.md"
-        );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                normalize_external_target("file:///C:/Users/kenny/my%20file.json"),
+                r"C:\Users\kenny\my file.json"
+            );
+            assert_eq!(
+                normalize_external_target("file:///C:/working/a.md#L10-L20"),
+                r"C:\working\a.md"
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                normalize_external_target("file:///Users/kenny/my%20file.json"),
+                "/Users/kenny/my file.json"
+            );
+            assert_eq!(
+                normalize_external_target("file:///Users/kenny/working/a.md#L10-L20"),
+                "/Users/kenny/working/a.md"
+            );
+        }
         assert_eq!(
             normalize_external_target("https://console.cloud.google.com/?a=1&b=2"),
             "https://console.cloud.google.com/?a=1&b=2"

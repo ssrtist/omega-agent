@@ -845,7 +845,26 @@ fn is_file_held_by_another_process(path: &Path) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn is_file_held_by_another_process(path: &Path) -> bool {
+    let Ok(out) = std::process::Command::new("lsof")
+        .args(["-t", "--"])
+        .arg(path)
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let my_pid = std::process::id();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.trim().parse::<u32>().ok())
+        .any(|p| p != my_pid)
+}
+
+#[cfg(all(not(windows), not(unix)))]
 fn is_file_held_by_another_process(_path: &Path) -> bool {
     false
 }
@@ -924,7 +943,45 @@ fn list_external_agy_processes(
     out
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn list_external_agy_processes(
+    own_acp_pids: &HashSet<u32>,
+    tui_parent_pids: &HashSet<u32>,
+) -> Vec<(u32, Option<u64>)> {
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-axo", "pid=,ppid=,comm="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let my_pid = std::process::id();
+    let mut res = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut parts = line.split_whitespace();
+        let Some(pid_s) = parts.next() else { continue };
+        let Some(ppid_s) = parts.next() else { continue };
+        let Some(comm) = parts.next() else { continue };
+        let base = comm.rsplit('/').next().unwrap_or(comm);
+        if base == "agy" {
+            if let (Ok(pid), Ok(ppid)) = (pid_s.parse::<u32>(), ppid_s.parse::<u32>()) {
+                if pid != my_pid
+                    && !own_acp_pids.contains(&pid)
+                    && ppid != my_pid
+                    && !tui_parent_pids.contains(&pid)
+                    && !tui_parent_pids.contains(&ppid)
+                {
+                    res.push((pid, None));
+                }
+            }
+        }
+    }
+    res
+}
+
+#[cfg(all(not(windows), not(unix)))]
 fn list_external_agy_processes(
     _own_acp_pids: &HashSet<u32>,
     _tui_parent_pids: &HashSet<u32>,

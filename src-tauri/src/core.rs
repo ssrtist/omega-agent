@@ -2753,7 +2753,36 @@ fn find_external_agy_pids(managed_pids: &[u32]) -> Vec<u32> {
         }
         pids
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        let Ok(out) = std::process::Command::new("ps")
+            .args(["-axo", "pid=,comm="])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        let my_pid = std::process::id();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut pids = Vec::new();
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            let Some(pid_s) = parts.next() else { continue };
+            let Some(comm) = parts.next() else { continue };
+            let base = comm.rsplit('/').next().unwrap_or(comm);
+            if base == "agy" {
+                if let Ok(pid) = pid_s.parse::<u32>() {
+                    if pid != my_pid && !managed_pids.contains(&pid) {
+                        pids.push(pid);
+                    }
+                }
+            }
+        }
+        pids
+    }
+    #[cfg(all(not(windows), not(unix)))]
     {
         let _ = managed_pids;
         Vec::new()

@@ -157,8 +157,12 @@ impl AcpHost {
         // Prepend exe dir to PATH so `omega-ask` is directly callable (`ENG-10`)
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                let cur_path = std::env::var("PATH").unwrap_or_default();
-                cmd.env("PATH", format!("{};{cur_path}", dir.display()));
+                let cur_path = std::env::var_os("PATH").unwrap_or_default();
+                let mut paths = vec![dir.to_path_buf()];
+                paths.extend(std::env::split_paths(&cur_path));
+                if let Ok(joined) = std::env::join_paths(paths) {
+                    cmd.env("PATH", joined);
+                }
             }
         }
 
@@ -1311,7 +1315,15 @@ fn is_pid_alive(pid: u32) -> bool {
             ok != 0 && code == STILL_ACTIVE as u32
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        if pid == 0 {
+            return false;
+        }
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(all(not(windows), not(unix)))]
     {
         let _ = pid;
         false
@@ -1329,7 +1341,16 @@ fn kill_single_pid(pid: u32) {
             .creation_flags(CREATE_NO_WINDOW);
         let _ = cmd.status();
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        if pid > 0 {
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                libc::kill(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+    }
+    #[cfg(all(not(windows), not(unix)))]
     {
         let _ = pid;
     }

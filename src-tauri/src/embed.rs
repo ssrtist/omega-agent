@@ -397,6 +397,14 @@ pub fn handle_embed(app: &AppHandle, action: &str, args: &Value) -> Result<Value
                 if let Some(ref css) = hide_css_opt {
                     builder = builder.initialization_script(&hide_css_script(css));
                 }
+                #[cfg(not(windows))]
+                {
+                    let app_nw = app.clone();
+                    builder = builder.on_new_window(move |url, _features| {
+                        handle_open_outside(&app_nw, url.as_str());
+                        tauri::webview::NewWindowResponse::Deny
+                    });
+                }
                 let child_res = main_win.add_child(builder, position, size);
                 #[cfg(windows)]
                 if let Ok(child_wv) = child_res {
@@ -407,6 +415,8 @@ pub fn handle_embed(app: &AppHandle, action: &str, args: &Value) -> Result<Value
                         }
                     });
                 }
+                #[cfg(not(windows))]
+                let _ = child_res;
             }
 
             let _ = app.emit(

@@ -39,8 +39,22 @@ export interface AppCommand {
   enabled?: (ctx: CommandContext) => boolean;
 }
 
+export function isMacPlatform(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const plat = (navigator.platform || navigator.userAgent || '').toLowerCase();
+  return plat.includes('mac') || plat.includes('darwin');
+}
+
+export function formatKeysForPlatform(keys: string): string {
+  if (!isMacPlatform()) return keys;
+  return keys
+    .replace(/Ctrl\+Q\b/g, '⌘W')
+    .replace(/Ctrl\+/g, '⌘')
+    .replace(/Alt\+/g, '⌥');
+}
+
 export function formatCommandTooltip(cmd: AppCommand): string {
-  return cmd.keys ? `${cmd.label} (${cmd.keys})` : cmd.label;
+  return cmd.keys ? `${cmd.label} (${formatKeysForPlatform(cmd.keys)})` : cmd.label;
 }
 
 /**

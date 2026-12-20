@@ -17,34 +17,54 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Check WebView2 Evergreen Runtime version from Windows registry (`03 §9.6`).
+/// Check WebView runtime version: WebView2 on Windows, WKWebView (macOS version) on macOS (`03 §9.6`).
 pub fn detect_webview2_version() -> Option<String> {
-    let keys = [
-        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
-        r"HKCU\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
-        r"HKLM\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
-    ];
-    for key in keys {
-        let mut cmd = Command::new("reg.exe");
-        cmd.args(["query", key, "/v", "pv"]);
-        #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        if let Ok(out) = cmd.output() {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout);
-                for line in s.lines() {
-                    if line.contains("pv") && line.contains("REG_SZ") {
-                        if let Some(ver) = line.split_whitespace().last() {
-                            if !ver.is_empty() && ver != "0.0.0.0" {
-                                return Some(ver.to_string());
+    #[cfg(windows)]
+    {
+        let keys = [
+            r"HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+            r"HKCU\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+            r"HKLM\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+        ];
+        for key in keys {
+            let mut cmd = Command::new("reg.exe");
+            cmd.args(["query", key, "/v", "pv"]);
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            if let Ok(out) = cmd.output() {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout);
+                    for line in s.lines() {
+                        if line.contains("pv") && line.contains("REG_SZ") {
+                            if let Some(ver) = line.split_whitespace().last() {
+                                if !ver.is_empty() && ver != "0.0.0.0" {
+                                    return Some(ver.to_string());
+                                }
                             }
                         }
                     }
                 }
             }
         }
+        None
     }
-    None
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()?;
+        if out.status.success() {
+            let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !ver.is_empty() {
+                return Some(format!("macOS {ver} WKWebView"));
+            }
+        }
+        Some("WKWebView".to_string())
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        Some("WebKitGTK".to_string())
+    }
 }
 
 fn probe_acp_handshake(agy_path: &str) -> Result<u64, String> {
@@ -111,21 +131,26 @@ pub fn run_doctor(
     let mut checks: Vec<Value> = Vec::new();
     let mut core_ok = true;
 
-    // 1. WebView2 (core)
+    // 1. WebView runtime (core)
+    let wv_label = if cfg!(target_os = "macos") {
+        "WKWebView Runtime"
+    } else {
+        "WebView2 Runtime"
+    };
     if let Some(wv) = detect_webview2_version() {
         checks.push(json!({
             "id": "webview2",
-            "label": "WebView2 Runtime",
+            "label": wv_label,
             "core": true,
             "status": "ok",
-            "detail": format!("Version {wv}"),
+            "detail": if cfg!(windows) { format!("Version {wv}") } else { wv },
             "fix": null
         }));
     } else {
         core_ok = false;
         checks.push(json!({
             "id": "webview2",
-            "label": "WebView2 Runtime",
+            "label": wv_label,
             "core": true,
             "status": "fail",
             "detail": "Microsoft Edge WebView2 Evergreen Runtime not found.",
@@ -246,7 +271,9 @@ pub fn run_doctor(
             }).unwrap_or(false)
         });
         if needs_py {
-            if let Some(pv) = probe_cmd_version("python", &["--version"]) {
+            if let Some(pv) = probe_cmd_version("python3", &["--version"])
+                .or_else(|| probe_cmd_version("python", &["--version"]))
+            {
                 checks.push(json!({ "id": "python", "label": "Python", "core": false, "status": "ok", "detail": pv, "fix": null }));
             } else {
                 checks.push(json!({ "id": "python", "label": "Python", "core": false, "status": "warn", "detail": "Needed by a configured CLI connector.", "fix": null }));

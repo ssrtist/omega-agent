@@ -190,6 +190,21 @@ pub fn focus_existing(ws: &Path) -> bool {
             return true;
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(
+            "tell application \"System Events\" to set frontmost of first process whose unix id is {} to true",
+            info.pid
+        );
+        if let Ok(st) = std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .status()
+        {
+            if st.success() {
+                return true;
+            }
+        }
+    }
     false
 }
 
@@ -211,7 +226,16 @@ fn is_pid_alive(pid: u32) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(all(not(windows), not(unix)))]
 fn is_pid_alive(_pid: u32) -> bool {
     false
 }
@@ -239,7 +263,26 @@ fn is_harness_pid(pid: u32) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn is_harness_pid(pid: u32) -> bool {
+    if !is_pid_alive(pid) {
+        return false;
+    }
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let comm = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
+    let base = comm.rsplit('/').next().unwrap_or(&comm);
+    base == "omega" || base == "omega agent"
+}
+
+#[cfg(all(not(windows), not(unix)))]
 fn is_harness_pid(_pid: u32) -> bool {
     false
 }

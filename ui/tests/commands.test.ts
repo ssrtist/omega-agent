@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { APP_COMMANDS, formatCommandTooltip, getCommand, type CommandContext } from '../src/lib/commands.ts';
+import {
+  APP_COMMANDS,
+  formatCommandTooltip,
+  getCommand,
+  isMacPlatform,
+  type CommandContext,
+} from '../src/lib/commands.ts';
 
 const baseCtx: CommandContext = {
   uiMode: 'simple',
@@ -35,7 +41,10 @@ test('RIB-01: all command IDs are unique and every icon resolves in @fluentui/sv
 test('RIB-01 / WIN-01: tooltips include keys, signout is excluded from palette, Simple hides Power commands', () => {
   const newCmd = getCommand('session.new');
   assert.ok(newCmd);
-  assert.equal(formatCommandTooltip(newCmd), 'New session (Ctrl+N)');
+  assert.equal(
+    formatCommandTooltip(newCmd),
+    isMacPlatform() ? 'New session (⌘N)' : 'New session (Ctrl+N)',
+  );
 
   const signout = getCommand('account.signout');
   assert.ok(signout);

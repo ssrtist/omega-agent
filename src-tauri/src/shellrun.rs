@@ -38,30 +38,62 @@ pub fn valid_shell_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// Resolve `pwsh.exe` on PATH → `%ProgramFiles%\PowerShell\7\pwsh.exe` → `powershell.exe` (03 §10.2).
+/// Resolve the platform default shell:
+/// - Windows: `pwsh.exe` on PATH → `%ProgramFiles%\PowerShell\7\pwsh.exe` → `powershell.exe` (03 §10.2).
+/// - macOS / Unix: `$SHELL` → `/bin/zsh` → `/bin/bash` → `/bin/sh`.
 pub fn resolve_powershell() -> (String, PathBuf) {
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let cand = dir.join("pwsh.exe");
+    #[cfg(windows)]
+    {
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let cand = dir.join("pwsh.exe");
+                if cand.is_file() {
+                    return ("pwsh".to_string(), cand);
+                }
+            }
+        }
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            let cand = PathBuf::from(pf).join("PowerShell").join("7").join("pwsh.exe");
             if cand.is_file() {
                 return ("pwsh".to_string(), cand);
             }
         }
+        (
+            "powershell".to_string(),
+            PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+        )
     }
-    if let Ok(pf) = std::env::var("ProgramFiles") {
-        let cand = PathBuf::from(pf).join("PowerShell").join("7").join("pwsh.exe");
-        if cand.is_file() {
-            return ("pwsh".to_string(), cand);
+    #[cfg(not(windows))]
+    {
+        if let Ok(sh) = std::env::var("SHELL") {
+            let p = PathBuf::from(sh.trim());
+            if p.is_file() {
+                let name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("sh")
+                    .to_string();
+                return (name, p);
+            }
         }
+        for cand in ["/bin/zsh", "/bin/bash", "/bin/sh"] {
+            let p = PathBuf::from(cand);
+            if p.is_file() {
+                let name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("sh")
+                    .to_string();
+                return (name, p);
+            }
+        }
+        ("sh".to_string(), PathBuf::from("/bin/sh"))
     }
-    (
-        "powershell".to_string(),
-        PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
-    )
 }
 
 /// PowerShell wrapper script per 03 §10.2: sets UTF-8 stdout, parses with `Parser::ParseInput`,
 /// runs each top-level statement, prefixes errors with `ERROR: `, and returns deterministic exit code.
+#[cfg(windows)]
 const PS_RUNNER_SCRIPT: &str = r#"
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -114,6 +146,14 @@ pub fn kill_tree(pid: u32) {
             .stderr(Stdio::null());
         let _ = c.status();
     }
+    #[cfg(unix)]
+    unsafe {
+        let pgid = pid as libc::pid_t;
+        if pgid > 0 {
+            libc::kill(-pgid, libc::SIGTERM);
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+    }
 }
 
 pub fn stop_run(run_id: &str) {
@@ -155,25 +195,38 @@ pub fn run_shell_command(app: AppHandle, args: Value) -> Result<Value, String> {
         .ok_or("missing command")?;
 
     let (shell_name, shell_path) = resolve_powershell();
-    let encoded_script = encode_utf16le_b64(PS_RUNNER_SCRIPT);
-    let encoded_cmd = B64.encode(command.as_bytes());
 
     let mut proc = Command::new(&shell_path);
-    proc.args([
-        "-NoLogo",
-        "-NonInteractive",
-        "-OutputFormat",
-        "Text",
-        "-EncodedCommand",
-        &encoded_script,
-    ])
-    .current_dir(cwd)
-    .env("SH_SHELL_COMMAND", encoded_cmd)
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
     #[cfg(windows)]
-    proc.creation_flags(CREATE_NO_WINDOW);
+    {
+        let encoded_script = encode_utf16le_b64(PS_RUNNER_SCRIPT);
+        let encoded_cmd = B64.encode(command.as_bytes());
+        proc.args([
+            "-NoLogo",
+            "-NonInteractive",
+            "-OutputFormat",
+            "Text",
+            "-EncodedCommand",
+            &encoded_script,
+        ])
+        .env("SH_SHELL_COMMAND", encoded_cmd)
+        .creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        proc.args(["-lc", command]);
+        unsafe {
+            proc.pre_exec(|| {
+                libc::setpgid(0, 0);
+                Ok(())
+            });
+        }
+    }
+    proc.current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     let mut child = proc
         .spawn()
@@ -286,7 +339,10 @@ mod tests {
         assert!(!valid_shell_key("../evil"));
 
         let (name, path) = resolve_powershell();
+        #[cfg(windows)]
         assert!(name == "pwsh" || name == "powershell");
+        #[cfg(not(windows))]
+        assert!(!name.is_empty());
         assert!(path.is_file());
     }
 }

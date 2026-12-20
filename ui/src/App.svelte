@@ -20,6 +20,7 @@
   import StatusBar from './components/StatusBar.svelte';
   import TabStrip from './components/TabStrip.svelte';
   import WhatsNewModal from './components/WhatsNewModal.svelte';
+  import { isMacPlatform } from './lib/commands.ts';
   import { RAIL_WIDTH, SPLITTER_WIDTH } from './lib/layout.ts';
   import { isDestructiveChoice } from './lib/permissions.ts';
   import { store } from './lib/store.svelte.ts';
@@ -164,8 +165,12 @@
         return;
       }
 
-      // Ctrl shortcuts
-      if (e.ctrlKey && !e.metaKey) {
+      // Primary modifier shortcuts (Ctrl on Windows/Linux, Cmd or Ctrl on macOS)
+      const isMac = isMacPlatform();
+      const primaryMod = isMac
+        ? (e.metaKey && !e.ctrlKey) || (e.ctrlKey && !e.metaKey)
+        : e.ctrlKey && !e.metaKey;
+      if (primaryMod) {
         if (e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
           e.preventDefault();
           store.toggleRightPane();
@@ -173,6 +178,15 @@
         }
         if (!e.altKey) {
           const k = e.key.toLowerCase();
+          // On macOS, let Cmd+Q quit the app natively and use Cmd+W to close the active tab
+          if (isMac && e.metaKey && k === 'q' && !e.shiftKey) {
+            return;
+          }
+          if (isMac && e.metaKey && k === 'w' && !e.shiftKey) {
+            e.preventDefault();
+            if (store.activeTabId) store.closeTab(store.activeTabId);
+            return;
+          }
           if (k === 'f' && !e.shiftKey) {
             if (store.activeTab?.kind === 'session') {
               e.preventDefault();

@@ -605,7 +605,11 @@ pub fn is_process_elevated() -> bool {
         CloseHandle(token);
         ok != 0 && elev.TokenIsElevated != 0
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(all(not(windows), not(unix)))]
     {
         false
     }
@@ -1779,6 +1783,7 @@ fn resolve_command_path(cmd: &str) -> Option<PathBuf> {
         if direct.is_file() {
             return Some(direct);
         }
+        #[cfg(windows)]
         for ext in &exts {
             let cand = dir.join(format!("{cmd}{ext}"));
             if cand.is_file() {
@@ -1788,6 +1793,13 @@ fn resolve_command_path(cmd: &str) -> Option<PathBuf> {
             if cand_l.is_file() {
                 return Some(cand_l);
             }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = &exts;
+        if cmd == "python" {
+            return resolve_command_path("python3");
         }
     }
     None
@@ -1837,6 +1849,16 @@ fn spawn_with_job_and_budget(
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setpgid(0, 0);
+                Ok(())
+            });
+        }
+    }
     let mut child = cmd
         .spawn()
         .map_err(|e| ("not_installed", format!("Could not start connector: {e}")))?;
@@ -1996,17 +2018,36 @@ fn kill_job_or_child(#[cfg(windows)] job_handle: usize, child: &mut std::process
             TerminateJobObject(job_handle as HANDLE, 1);
         }
     }
+    #[cfg(unix)]
+    unsafe {
+        let pgid = child.id() as libc::pid_t;
+        if pgid > 0 {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+    }
     let _ = child.kill();
     let _ = child.wait();
 }
 
 /// Detect a skill's Python package + venv Python (`CL-03`).
 pub fn inspect_skill_for_cli(skill_dir: &Path) -> Value {
+    #[cfg(windows)]
     let venv_py = skill_dir.join(".venv").join("Scripts").join("python.exe");
+    #[cfg(not(windows))]
+    let venv_py = {
+        let py3 = skill_dir.join(".venv").join("bin").join("python3");
+        if py3.is_file() {
+            py3
+        } else {
+            skill_dir.join(".venv").join("bin").join("python")
+        }
+    };
     let command = if venv_py.is_file() {
         venv_py.to_string_lossy().to_string()
-    } else {
+    } else if cfg!(windows) {
         "python".to_string()
+    } else {
+        "python3".to_string()
     };
     let mut py_scripts = Vec::new();
     if let Ok(rd) = fs::read_dir(skill_dir) {
@@ -2354,6 +2395,11 @@ mod tests {
                         CloseHandle(h);
                         assert_ne!(code, STILL_ACTIVE as u32, "Grandchild PID {cpid} survived Job kill!");
                     }
+                }
+                #[cfg(unix)]
+                unsafe {
+                    let alive = libc::kill(cpid as libc::pid_t, 0) == 0;
+                    assert!(!alive, "Grandchild PID {cpid} survived process-group kill!");
                 }
             }
         }

@@ -352,7 +352,7 @@ impl VoiceEngineKind {
     }
 }
 
-/// Detect a usable `faster-whisper` Python executable (`C:\working\tools\whisper-small\.venv\...` or custom).
+/// Detect a usable `faster-whisper` Python executable (venv or custom).
 pub fn resolve_whisper_python(sh_home: &Path, configured: Option<&str>) -> Option<PathBuf> {
     if let Some(p) = configured.map(str::trim).filter(|s| !s.is_empty()) {
         let pb = PathBuf::from(p);
@@ -360,9 +360,22 @@ pub fn resolve_whisper_python(sh_home: &Path, configured: Option<&str>) -> Optio
             return Some(pb);
         }
     }
+    #[cfg(windows)]
     let candidates = [
         PathBuf::from(r"C:\working\tools\whisper-small\.venv\Scripts\python.exe"),
         sh_home.join("voice").join(".venv").join("Scripts").join("python.exe"),
+    ];
+    #[cfg(not(windows))]
+    let candidates = [
+        sh_home.join("voice").join(".venv").join("bin").join("python3"),
+        sh_home.join("voice").join(".venv").join("bin").join("python"),
+        crate::config::user_home()
+            .join("working")
+            .join("tools")
+            .join("whisper-small")
+            .join(".venv")
+            .join("bin")
+            .join("python3"),
     ];
     for c in candidates {
         if c.is_file() {
@@ -514,10 +527,18 @@ impl VoiceManager {
                 c
             }
             VoiceEngineKind::Windows => {
-                let mut c = Command::new("powershell.exe");
-                c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-                    .arg(&ps_script);
-                c
+                #[cfg(not(windows))]
+                {
+                    let _ = ps_script;
+                    return Err("Windows speech recognition is only available on Windows. Install a local Whisper Python venv under ~/.omega/voice/.venv to use dictation on macOS.".to_string());
+                }
+                #[cfg(windows)]
+                {
+                    let mut c = Command::new("powershell.exe");
+                    c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                        .arg(&ps_script);
+                    c
+                }
             }
         };
         cmd.stdin(Stdio::piped())

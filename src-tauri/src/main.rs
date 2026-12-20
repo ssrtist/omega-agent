@@ -86,6 +86,30 @@ fn main() {
                             .creation_flags(0x0800_0000)
                             .output();
                     }
+                    #[cfg(unix)]
+                    {
+                        let self_pid = std::process::id();
+                        if let Ok(out) = std::process::Command::new("ps")
+                            .args(["-axo", "pid=,comm="])
+                            .output()
+                        {
+                            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                                let mut parts = line.split_whitespace();
+                                let Some(pid_s) = parts.next() else { continue };
+                                let Some(comm) = parts.next() else { continue };
+                                let base = comm.rsplit('/').next().unwrap_or(comm);
+                                if base == "omega" {
+                                    if let Ok(pid) = pid_s.parse::<u32>() {
+                                        if pid != self_pid {
+                                            unsafe {
+                                                libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 let opts = InstallOptions {
                     src_dir,

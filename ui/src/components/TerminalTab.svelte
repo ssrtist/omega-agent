@@ -6,6 +6,7 @@
   import { Terminal } from '@xterm/xterm';
   import { onDestroy, onMount, untrack } from 'svelte';
   import { call, ptyAttach, ptyOpen, ptyResize, ptyWrite } from '../lib/api.ts';
+  import { isMacPlatform } from '../lib/commands.ts';
   import { renderMarkdown } from '../lib/md.ts';
   import { foldEvents } from '../lib/model.ts';
   import { store } from '../lib/store.svelte.ts';
@@ -35,7 +36,7 @@
   const initTab = untrack(() => tab);
   let ptyId = $state(initTab.ptyId ?? '');
   let shellKind = $state(initTab.terminalKind ?? 'shell');
-  let shellName = $state('pwsh');
+  let shellName = $state(isMacPlatform() ? 'zsh' : 'pwsh');
   let cwd = $state(initTab.terminalCwd ?? store.workspace);
   let lastCmd = $state<{ cmd: string; exitCode: number } | null>(null);
   let pendingCmdText = '';
@@ -152,7 +153,8 @@
 
   function insertCodeIntoTerminal(code: string, run: boolean) {
     if (!ptyId || exited) return;
-    const payload = wrapMultilinePowerShell(code);
+    const isPs = shellName.toLowerCase() === 'pwsh' || shellName.toLowerCase() === 'powershell';
+    const payload = isPs ? wrapMultilinePowerShell(code) : code.replace(/\r\n/g, '\n');
     ptyWrite(ptyId, run ? `${payload}\r` : payload).catch(() => {});
     term?.focus();
   }
@@ -336,6 +338,7 @@
     });
 
     // TRM-04: Terminal key handling & Omega Agent layout-key passthrough
+    const isMac = isMacPlatform();
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type !== 'keydown') return true;
       // Pass Alt+1..4 / Alt+` and Ctrl+Tab / Ctrl+Shift+PgUp/PgDn to Omega Agent
@@ -343,6 +346,39 @@
         return false;
       }
       if (ev.ctrlKey && (ev.key === 'Tab' || (ev.shiftKey && (ev.key === 'PageUp' || ev.key === 'PageDown')))) {
+        return false;
+      }
+      // On macOS, pass primary Cmd shortcuts (except Cmd+C/V/F/Shift+A handled below) up to Omega Agent
+      if (isMac && ev.metaKey && !ev.ctrlKey) {
+        const mk = ev.key.toLowerCase();
+        if (!ev.shiftKey && mk === 'c') {
+          const sel = term?.getSelection();
+          if (sel) {
+            navigator.clipboard?.writeText(sel).catch(() => {});
+            term?.clearSelection();
+            store.showToast('Copied.', 'ok');
+          }
+          return false;
+        }
+        if (!ev.shiftKey && mk === 'v') {
+          navigator.clipboard?.readText().then((t) => {
+            if (t && ptyId) ptyWrite(ptyId, t).catch(() => {});
+          }).catch(() => {});
+          return false;
+        }
+        if (mk === 'f') {
+          ev.preventDefault();
+          findOpen = !findOpen;
+          return false;
+        }
+        if (ev.shiftKey && mk === 'a' && isPowerShellTab) {
+          ev.preventDefault();
+          const sel = term?.getSelection() ?? '';
+          if (sel.trim()) selectionChip = sel.trim();
+          chatExpanded = true;
+          requestAnimationFrame(() => chatInputEl?.focus());
+          return false;
+        }
         return false;
       }
       // Ctrl+C copies when selection exists, else sends ^C
@@ -450,7 +486,8 @@
     const txt = e.dataTransfer?.getData('text/plain');
     if (txt && ptyId && !exited) {
       // TCH-05: Dropped text is typed onto command line without Enter
-      ptyWrite(ptyId, wrapMultilinePowerShell(txt)).catch(() => {});
+      const isPs = shellName.toLowerCase() === 'pwsh' || shellName.toLowerCase() === 'powershell';
+      ptyWrite(ptyId, isPs ? wrapMultilinePowerShell(txt) : txt.replace(/\r\n/g, '\n')).catch(() => {});
       term?.focus();
     }
   }

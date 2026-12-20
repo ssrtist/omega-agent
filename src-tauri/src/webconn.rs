@@ -2256,7 +2256,8 @@ mod tests {
 
     impl StubGuard {
         fn start() -> Self {
-            let mut child = Command::new("python")
+            let py = if cfg!(windows) { "python" } else { "python3" };
+            let mut child = Command::new(py)
                 .arg(repo_web_stub())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())

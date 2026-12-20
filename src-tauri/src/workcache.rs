@@ -8,17 +8,23 @@
 
 use crate::workspace::now_epoch_ms;
 use crate::secrets::sha256_hex;
+#[cfg(not(windows))]
+use crate::secrets::sha256_bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::ptr;
 
+#[cfg(windows)]
 const ENTROPY_BYTES: &[u8] = b"OmegaAgent work cache v1";
+#[cfg(windows)]
 const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x01;
 const MS_PER_DAY: u64 = 86_400_000;
 
+#[cfg(windows)]
 #[repr(C)]
 struct DataBlob {
     cb_data: u32,
@@ -96,8 +102,123 @@ pub fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
     }
     #[cfg(not(windows))]
     {
-        Ok(plain.to_vec())
+        unix_protect(plain)
     }
+}
+
+#[cfg(not(windows))]
+const UNIX_MAGIC: &[u8; 5] = b"OMWC1";
+
+#[cfg(not(windows))]
+fn unix_workcache_key() -> [u8; 32] {
+    use std::sync::OnceLock;
+    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    *KEY.get_or_init(|| {
+        if let Some(existing) = crate::secrets::read_secret("workcache", "MASTER_KEY") {
+            return sha256_bytes(existing.as_bytes());
+        }
+        // Fallback file in sh_home with 0600 permissions (avoids Keychain prompts in headless/CI tests)
+        let key_path = crate::config::sh_home().join(".workcache.key");
+        if let Ok(raw) = fs::read_to_string(&key_path) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return sha256_bytes(trimmed.as_bytes());
+            }
+        }
+        let generated = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        if crate::secrets::write_secret("workcache", "MASTER_KEY", &generated).is_err() {
+            if let Some(parent) = key_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(&key_path, &generated);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+            }
+        }
+        sha256_bytes(generated.as_bytes())
+    })
+}
+
+#[cfg(not(windows))]
+fn unix_hmac_sha256(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..32 {
+        ipad[i] ^= key[i];
+        opad[i] ^= key[i];
+    }
+    let mut inner = Vec::with_capacity(64 + data.len());
+    inner.extend_from_slice(&ipad);
+    inner.extend_from_slice(data);
+    let inner_hash = sha256_bytes(&inner);
+    let mut outer = Vec::with_capacity(96);
+    outer.extend_from_slice(&opad);
+    outer.extend_from_slice(&inner_hash);
+    sha256_bytes(&outer)
+}
+
+#[cfg(not(windows))]
+fn unix_ctr_xor(key: &[u8; 32], nonce: &[u8; 16], input: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; input.len()];
+    let mut block_input = [0u8; 32 + 16 + 8];
+    block_input[..32].copy_from_slice(key);
+    block_input[32..48].copy_from_slice(nonce);
+    for (idx, chunk) in input.chunks(32).enumerate() {
+        block_input[48..56].copy_from_slice(&(idx as u64).to_be_bytes());
+        let ks = sha256_bytes(&block_input);
+        let base = idx * 32;
+        for (j, &b) in chunk.iter().enumerate() {
+            out[base + j] = b ^ ks[j];
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn unix_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
+    let master = unix_workcache_key();
+    let enc_key = sha256_bytes(&[&master[..], b"enc"].concat());
+    let mac_key = sha256_bytes(&[&master[..], b"mac"].concat());
+    let nonce = *uuid::Uuid::new_v4().as_bytes();
+    let ct = unix_ctr_xor(&enc_key, &nonce, plain);
+    let mut payload = Vec::with_capacity(UNIX_MAGIC.len() + 16 + ct.len() + 32);
+    payload.extend_from_slice(UNIX_MAGIC);
+    payload.extend_from_slice(&nonce);
+    payload.extend_from_slice(&ct);
+    let tag = unix_hmac_sha256(&mac_key, &payload);
+    payload.extend_from_slice(&tag);
+    Ok(payload)
+}
+
+#[cfg(not(windows))]
+fn unix_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
+    let min_len = UNIX_MAGIC.len() + 16 + 32;
+    if cipher.len() < min_len || &cipher[..UNIX_MAGIC.len()] != UNIX_MAGIC {
+        return Err("Corrupted or unrecognized work cache blob.".into());
+    }
+    let master = unix_workcache_key();
+    let enc_key = sha256_bytes(&[&master[..], b"enc"].concat());
+    let mac_key = sha256_bytes(&[&master[..], b"mac"].concat());
+    let body_end = cipher.len() - 32;
+    let expected = unix_hmac_sha256(&mac_key, &cipher[..body_end]);
+    let actual = &cipher[body_end..];
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= expected[i] ^ actual[i];
+    }
+    if diff != 0 {
+        return Err("Work cache authentication failed.".into());
+    }
+    let mut nonce = [0u8; 16];
+    nonce.copy_from_slice(&cipher[UNIX_MAGIC.len()..UNIX_MAGIC.len() + 16]);
+    let ct = &cipher[UNIX_MAGIC.len() + 16..body_end];
+    Ok(unix_ctr_xor(&enc_key, &nonce, ct))
 }
 
 /// Decrypt DPAPI bytes protected by `dpapi_protect` (`WC-02`).
@@ -141,7 +262,7 @@ pub fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
     }
     #[cfg(not(windows))]
     {
-        Ok(cipher.to_vec())
+        unix_unprotect(cipher)
     }
 }
 

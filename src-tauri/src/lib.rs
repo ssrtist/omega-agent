@@ -362,10 +362,59 @@ fn show_fatal_box(title: &str, body: &str) {
 
 #[cfg(not(windows))]
 fn show_fatal_box(title: &str, body: &str) {
-    eprintln!("{title}: {body}");
+    eprintln!("[FATAL] {title}: {body}");
+    if std::env::var("SH_SETUP_NO_UI").ok().as_deref() == Some("1") {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                "display dialog (item 1 of argv) with title (item 2 of argv) buttons {\"OK\"} default button 1 with icon stop",
+                "-e",
+                "end run",
+                "--",
+                body,
+                title,
+            ])
+            .status();
+    }
+}
+
+/// On macOS, GUI apps launched from Finder/Dock inherit a minimal PATH (`/usr/bin:/bin:/usr/sbin:/sbin`).
+/// Augment PATH with `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin` so `agy`, `git`, and tools resolve reliably.
+#[cfg(target_os = "macos")]
+fn ensure_macos_gui_path() {
+    let home = config::user_home();
+    let extras = [
+        home.join(".local").join("bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/opt/homebrew/sbin"),
+        PathBuf::from("/usr/local/bin"),
+    ];
+    let cur = std::env::var_os("PATH").unwrap_or_default();
+    let mut parts: Vec<PathBuf> = std::env::split_paths(&cur).collect();
+    let mut changed = false;
+    for dir in extras {
+        if dir.is_dir() && !parts.iter().any(|p| p == &dir) {
+            parts.insert(0, dir);
+            changed = true;
+        }
+    }
+    if changed {
+        if let Ok(joined) = std::env::join_paths(parts) {
+            std::env::set_var("PATH", joined);
+        }
+    }
 }
 
 pub fn run(workspace_arg: Option<String>) {
+    #[cfg(target_os = "macos")]
+    ensure_macos_gui_path();
+
     let dbg = std::env::var("SH_DEBUG_STARTUP").ok().as_deref() == Some("1");
     let home = sh_home();
     let cfg = load_config_at(&home);
@@ -481,6 +530,49 @@ pub fn run(workspace_arg: Option<String>) {
             #[cfg(windows)]
             if let Ok(hwnd) = win.hwnd() {
                 let _ = write_instance(&ws_for_setup, hwnd.0 as isize);
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = write_instance(&ws_for_setup, 0);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::menu::{MenuBuilder, PredefinedMenuItem, SubmenuBuilder};
+                if let (Ok(app_menu), Ok(edit_menu), Ok(win_menu)) = (
+                    SubmenuBuilder::new(app, "Omega Agent")
+                        .item(&PredefinedMenuItem::about(app, None, None).unwrap())
+                        .separator()
+                        .item(&PredefinedMenuItem::services(app, None).unwrap())
+                        .separator()
+                        .item(&PredefinedMenuItem::hide(app, None).unwrap())
+                        .item(&PredefinedMenuItem::hide_others(app, None).unwrap())
+                        .item(&PredefinedMenuItem::show_all(app, None).unwrap())
+                        .separator()
+                        .item(&PredefinedMenuItem::quit(app, None).unwrap())
+                        .build(),
+                    SubmenuBuilder::new(app, "Edit")
+                        .item(&PredefinedMenuItem::undo(app, None).unwrap())
+                        .item(&PredefinedMenuItem::redo(app, None).unwrap())
+                        .separator()
+                        .item(&PredefinedMenuItem::cut(app, None).unwrap())
+                        .item(&PredefinedMenuItem::copy(app, None).unwrap())
+                        .item(&PredefinedMenuItem::paste(app, None).unwrap())
+                        .item(&PredefinedMenuItem::select_all(app, None).unwrap())
+                        .build(),
+                    SubmenuBuilder::new(app, "Window")
+                        .item(&PredefinedMenuItem::minimize(app, None).unwrap())
+                        .item(&PredefinedMenuItem::maximize(app, None).unwrap())
+                        .separator()
+                        .item(&PredefinedMenuItem::close_window(app, None).unwrap())
+                        .build(),
+                ) {
+                    if let Ok(menu) = MenuBuilder::new(app)
+                        .items(&[&app_menu, &edit_menu, &win_menu])
+                        .build()
+                    {
+                        let _ = app.set_menu(menu);
+                    }
+                }
             }
             if dbg_s { eprintln!("[startup] wrote instance.json, applying titlebar"); }
             let _ = titlebar::apply(&win, &saved_theme);

@@ -145,6 +145,28 @@ pub fn show_toast(
         let _ = cmd.spawn();
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        let t = clip_ellipsis(title, 120);
+        let b = clip_ellipsis(body, 200);
+        let mut cmd = Command::new("/usr/bin/osascript");
+        cmd.args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display notification (item 1 of argv) with title (item 2 of argv)",
+            "-e",
+            "end run",
+            "--",
+            &b,
+            &t,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        let _ = cmd.spawn();
+    }
+
     Ok(json!({ "sent": true }))
 }
 
