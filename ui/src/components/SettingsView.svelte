@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { call } from '../lib/api.ts';
+  import { isMacPlatform } from '../lib/commands.ts';
   import {
     filterSettingsIndex,
     SETTINGS_PAGES,
@@ -9,6 +10,7 @@
   import { store } from '../lib/store.svelte.ts';
   import ConnectorsEditor from './ConnectorsEditor.svelte';
 
+  const isMac = isMacPlatform();
   let search = $state('');
   let restartNeeded = $state(false);
   let repoRootsText = $state('');
@@ -220,26 +222,34 @@
           </label>
         </fieldset>
         <fieldset class="s-grp">
-          <legend>Voice Dictation (Right Ctrl)</legend>
+          <legend>Voice Dictation ({isMac ? 'Right Option ⌥' : 'Right Ctrl'})</legend>
           <p class="dim">
-            Double-tap <strong>Right Ctrl</strong> for hands-free streaming dictation, or <strong>hold Right Ctrl</strong> for Push-to-Talk.
+            Double-tap <strong>{isMac ? 'Right Option (⌥)' : 'Right Ctrl'}</strong> for hands-free streaming dictation, or <strong>hold {isMac ? 'Right Option (⌥)' : 'Right Ctrl'}</strong> for Push-to-Talk.
           </p>
           <div class="s-row">
-            <span>Speech engine (100% offline)</span>
+            <span>Speech engine (offline)</span>
             <select
               bind:value={store.voiceEngine}
               onchange={() => store.scheduleSaveGlobal()}
             >
-              <option value="auto">Auto (Local Whisper → Windows Offline)</option>
-              <option value="whisper">Local faster-whisper only</option>
-              <option value="windows">Windows Offline Speech (System.Speech)</option>
+              {#if isMac}
+                <option value="auto">Auto (Local Whisper → macOS Speech)</option>
+                <option value="whisper">Local faster-whisper only</option>
+                <option value="macos">macOS Native Speech (SFSpeechRecognizer)</option>
+              {:else}
+                <option value="auto">Auto (Local Whisper → Windows Offline)</option>
+                <option value="whisper">Local faster-whisper only</option>
+                <option value="windows">Windows Offline Speech (System.Speech)</option>
+              {/if}
             </select>
           </div>
           <div class="s-row">
             <span>Whisper Python path (optional)</span>
             <input
               type="text"
-              placeholder="Auto: C:\working\tools\whisper-small\.venv\Scripts\python.exe"
+              placeholder={isMac
+                ? 'Auto: ~/.omega/voice/.venv/bin/python3 or python3'
+                : 'Auto: C:\\working\\tools\\whisper-small\\.venv\\Scripts\\python.exe'}
               bind:value={store.voicePythonPath}
               onchange={() => store.scheduleSaveGlobal()}
             />

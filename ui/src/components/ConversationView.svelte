@@ -16,9 +16,11 @@
   let { tab, onInsertIntoPrompt }: Props = $props();
 
   let scrollEl: HTMLDivElement | undefined = $state();
+  let contentEl: HTMLDivElement | undefined = $state();
   let findInputEl: HTMLInputElement | undefined = $state();
   let stickToBottom = $state(true);
-  let restoringScroll = false;
+  let scrollGuardGen = 0;
+  let scrollGuardActive = false;
   let subPanelOpen = $state(false);
 
   $effect(() => {
@@ -101,13 +103,44 @@
   });
 
   function onScroll() {
-    if (!scrollEl || restoringScroll) return;
+    if (!scrollEl || scrollGuardActive) return;
     const dist = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
-    stickToBottom = dist < 80;
+    stickToBottom = dist < 96;
     store.tabScrollState[tab.id] = {
       scrollTop: scrollEl.scrollTop,
       stickToBottom,
     };
+  }
+
+  function runProgrammaticScroll(tid: string, apply: () => void) {
+    if (!scrollEl) return;
+    const gen = ++scrollGuardGen;
+    scrollGuardActive = true;
+    apply();
+    requestAnimationFrame(() => {
+      if (scrollEl && tab.id === tid && scrollGuardGen === gen) {
+        apply();
+      }
+      requestAnimationFrame(() => {
+        if (scrollGuardGen === gen) {
+          scrollGuardActive = false;
+        }
+      });
+    });
+  }
+
+  function pinToBottom(tid: string) {
+    if (!scrollEl) return;
+    stickToBottom = true;
+    store.tabScrollState[tid] = {
+      scrollTop: scrollEl.scrollHeight,
+      stickToBottom: true,
+    };
+    runProgrammaticScroll(tid, () => {
+      if (scrollEl && tab.id === tid && stickToBottom) {
+        scrollEl.scrollTop = scrollEl.scrollHeight;
+      }
+    });
   }
 
   function applyTabScroll(tid: string) {
@@ -115,19 +148,14 @@
     const saved = store.tabScrollState[tid];
     const shouldStick = saved ? saved.stickToBottom : true;
     stickToBottom = shouldStick;
-    restoringScroll = true;
-    const targetTop = saved && !shouldStick ? saved.scrollTop : scrollEl.scrollHeight;
-    scrollEl.scrollTop = targetTop;
-    requestAnimationFrame(() => {
-      if (scrollEl && tab.id === tid) {
-        const curSaved = store.tabScrollState[tid];
-        if (!curSaved || curSaved.stickToBottom) {
-          scrollEl.scrollTop = scrollEl.scrollHeight;
-        } else {
-          scrollEl.scrollTop = curSaved.scrollTop;
-        }
+    runProgrammaticScroll(tid, () => {
+      if (!scrollEl || tab.id !== tid) return;
+      const curSaved = store.tabScrollState[tid];
+      if (!curSaved || curSaved.stickToBottom) {
+        scrollEl.scrollTop = scrollEl.scrollHeight;
+      } else {
+        scrollEl.scrollTop = curSaved.scrollTop;
       }
-      restoringScroll = false;
     });
   }
 
@@ -136,31 +164,79 @@
     const tid = tab.id;
     const saved = store.tabScrollState[tid];
     stickToBottom = saved ? saved.stickToBottom : true;
-    restoringScroll = true;
+    scrollGuardGen += 1;
+    scrollGuardActive = true;
     tick().then(() => {
       if (tab.id !== tid) return;
       applyTabScroll(tid);
     });
   });
 
+  // Re-pin to bottom whenever the user explicitly submits a new prompt in this tab
+  let lastHandledScrollBottomSeq = 0;
   $effect(() => {
-    // Auto-stick to bottom when new items or streaming deltas arrive (or initial load finishes)
+    const seq = store.scrollBottomSeq;
+    if (seq === lastHandledScrollBottomSeq) return;
+    lastHandledScrollBottomSeq = seq;
+    const tid = tab.id;
+    if (store.scrollBottomTabId !== tid) return;
+    stickToBottom = true;
+    tick().then(() => {
+      if (scrollEl && tab.id === tid) {
+        pinToBottom(tid);
+      }
+    });
+  });
+
+  $effect(() => {
+    // Auto-stick to bottom when items, streaming deltas, tool steps, or turn status change
     const tid = tab.id;
     const _len = items.length;
+    const _evLen = conv?.events?.length ?? 0;
     const _delta = conv?.streamingDelta?.length ?? 0;
     const _blk = blocks.length;
+    const _running = Boolean(tab.running);
+    const _err = Boolean(conv?.error);
+    const last = items.length > 0 ? items[items.length - 1] : null;
+    const _lastSig = !last
+      ? ''
+      : last.kind === 'steps'
+        ? `${last.id}:${last.tools.length}:${last.tools.filter((t) => !t.pending).length}:${last.running}`
+        : last.kind === 'note'
+          ? `${last.id}:${last.text.length}`
+          : last.kind === 'assistant'
+            ? `${last.id}:${last.content.length}:${last.streaming ? 1 : 0}`
+            : `${last.id}:${last.content.length}`;
     void _len;
+    void _evLen;
     void _delta;
     void _blk;
+    void _running;
+    void _err;
+    void _lastSig;
     if (stickToBottom && scrollEl) {
-      restoringScroll = true;
       tick().then(() => {
         if (scrollEl && tab.id === tid && stickToBottom) {
-          scrollEl.scrollTop = scrollEl.scrollHeight;
+          pinToBottom(tid);
         }
-        restoringScroll = false;
       });
     }
+  });
+
+  $effect(() => {
+    // Keep pinned to bottom across Markdown reflow, content-visibility layout, and composer resizes
+    const scroller = scrollEl;
+    const inner = contentEl;
+    const tid = tab.id;
+    if (!scroller || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (stickToBottom && scrollEl && tab.id === tid) {
+        pinToBottom(tid);
+      }
+    });
+    ro.observe(scroller);
+    if (inner) ro.observe(inner);
+    return () => ro.disconnect();
   });
 
   function onBodyClick(e: MouseEvent) {
@@ -416,6 +492,7 @@
   <!-- Message list (CNV-02..12) -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions, a11y_no_noninteractive_tabindex -->
   <div bind:this={scrollEl} class="conv" tabindex="-1" onscroll={onScroll} onclick={onBodyClick} oncontextmenu={onBodyContextMenu}>
+    <div bind:this={contentEl} class="conv-inner">
     {#if conv?.truncated}
       <div class="large-note">
         <span>Large session: showing the most recent part only.</span>
@@ -590,6 +667,7 @@
         {items.filter((i) => i.kind === 'user').length} turns · {items.length} items
       </div>
     {/if}
+    </div>
   </div>
 </div>
 
@@ -708,9 +786,12 @@
     min-height: 0;
     overflow-y: auto;
     padding: 12px 16px 20px;
+  }
+  .conv-inner {
     display: flex;
     flex-direction: column;
     gap: 10px;
+    min-height: 100%;
   }
   .conv-empty {
     margin: auto;

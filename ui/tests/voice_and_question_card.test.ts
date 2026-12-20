@@ -108,3 +108,54 @@ test('RightCtrlController: hold activates PTT, release stops; double-tap toggles
   assert.deepEqual(starts, ['ptt', 'hands-free']);
   ctrl.destroy();
 });
+
+test('RightCtrlController with AltRight (macOS Right Option): hold PTT, double-tap hands-free, ignores ControlRight & combos', async () => {
+  const starts: string[] = [];
+  let stops = 0;
+  const ctrl = new RightCtrlController(
+    {
+      onStart: (m) => starts.push(m),
+      onStop: () => {
+        stops += 1;
+      },
+    },
+    { holdMs: 40, doubleTapMs: 250, hotkeyCode: 'AltRight' },
+  );
+
+  // ControlRight must be ignored when configured for AltRight
+  ctrl.onKeyDown('ControlRight', false, 500);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(starts, []);
+  ctrl.onKeyUp('ControlRight', 570);
+
+  // Hold AltRight >= 40ms -> PTT
+  ctrl.onKeyDown('AltRight', false, 1000);
+  await new Promise((r) => setTimeout(r, 70));
+  assert.deepEqual(starts, ['ptt']);
+  assert.equal(ctrl.mode, 'ptt');
+  ctrl.onKeyUp('AltRight', 1100);
+  assert.equal(stops, 1);
+  assert.equal(ctrl.mode, 'idle');
+
+  // Double-tap AltRight -> hands-free, single tap stops
+  ctrl.onKeyDown('AltRight', false, 2000);
+  ctrl.onKeyUp('AltRight', 2020);
+  ctrl.onKeyDown('AltRight', false, 2120);
+  assert.deepEqual(starts, ['ptt', 'hands-free']);
+  assert.equal(ctrl.mode, 'hands-free');
+  ctrl.onKeyUp('AltRight', 2140);
+  assert.equal(stops, 1);
+
+  ctrl.onKeyDown('AltRight', false, 3000);
+  assert.equal(stops, 2);
+  assert.equal(ctrl.mode, 'idle');
+  ctrl.onKeyUp('AltRight', 3020);
+
+  // Option+ArrowRight combo cancels PTT
+  ctrl.onKeyDown('AltRight', false, 4000);
+  ctrl.onKeyDown('ArrowRight', false, 4010);
+  await new Promise((r) => setTimeout(r, 70));
+  assert.deepEqual(starts, ['ptt', 'hands-free']);
+  ctrl.onKeyUp('AltRight', 4080);
+  ctrl.destroy();
+});

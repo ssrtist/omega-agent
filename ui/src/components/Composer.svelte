@@ -6,6 +6,7 @@
     matchTypedChoice,
     stripRecommendedTag,
   } from '../lib/permissions.ts';
+  import { isMacPlatform } from '../lib/commands.ts';
   import { store } from '../lib/store.svelte.ts';
   import type { WorkspaceTab } from '../lib/tabs.ts';
   import {
@@ -38,22 +39,32 @@
   let slashIdx = $state(0);
   let editingQueueIdx = $state<number | null>(null);
   let editingQueueText = $state('');
+  const isMac = isMacPlatform();
+  const voiceHotkeyCode = isMac ? 'AltRight' : 'ControlRight';
+  const nativeFallbackEngine: 'macos' | 'windows' = isMac ? 'macos' : 'windows';
+  const voiceUnavailableToast = isMac
+    ? 'Voice input unavailable. Use macOS Dictation (press Fn twice) or check Voice settings.'
+    : 'Voice input unavailable. Use Win+H (Windows dictation).';
+
   let listeningVoice = $state(false);
   let voiceMode = $state<DictationMode>('idle');
   let voiceStatusText = $state('');
   let voiceEngineUsed = $state('');
-  let voiceTriedWindowsFallback = false;
+  let voiceTriedNativeFallback = false;
   let dictationAnchor: DictationAnchor | null = null;
   let webViewRec: { stop: () => void } | null = null;
 
-  const rightCtrl = new RightCtrlController({
-    onStart: (mode) => {
-      void startDictation(mode);
+  const rightCtrl = new RightCtrlController(
+    {
+      onStart: (mode) => {
+        void startDictation(mode);
+      },
+      onStop: () => {
+        void stopDictation();
+      },
     },
-    onStop: () => {
-      void stopDictation();
-    },
-  });
+    { hotkeyCode: voiceHotkeyCode },
+  );
 
   onDestroy(() => {
     rightCtrl.destroy();
@@ -434,7 +445,7 @@
       voiceMode = 'idle';
       voiceStatusText = '';
       rightCtrl.resetToIdle();
-      store.showToast('Voice input unavailable. Use Win+H (Windows dictation).', 'info');
+      store.showToast(voiceUnavailableToast, 'info');
       return;
     }
     try {
@@ -473,7 +484,7 @@
         voiceMode = 'idle';
         voiceStatusText = '';
         rightCtrl.resetToIdle();
-        store.showToast('Voice input unavailable. Use Win+H (Windows dictation).', 'info');
+        store.showToast(voiceUnavailableToast, 'info');
       };
       rec.start();
     } catch {
@@ -481,14 +492,30 @@
       voiceMode = 'idle';
       voiceStatusText = '';
       rightCtrl.resetToIdle();
-      store.showToast('Voice input unavailable. Use Win+H (Windows dictation).', 'info');
+      store.showToast(voiceUnavailableToast, 'info');
     }
   }
 
-  async function startDictation(mode: 'ptt' | 'hands-free', overrideEngine?: 'auto' | 'whisper' | 'windows') {
+  function formatVoiceEngineTag(engine: string, device?: string): string {
+    if (engine === 'whisper') {
+      return device ? `Whisper ${device.toUpperCase()}` : 'Whisper';
+    }
+    if (engine === 'macos') {
+      return device === 'apple-on-device' ? 'macOS On-Device' : 'macOS Speech';
+    }
+    if (engine === 'windows') {
+      return 'Windows Offline';
+    }
+    return engine || 'Voice';
+  }
+
+  async function startDictation(
+    mode: 'ptt' | 'hands-free',
+    overrideEngine?: 'auto' | 'whisper' | 'windows' | 'macos' | 'native',
+  ) {
     if (isReadOnlyLocked) return;
     if (!overrideEngine) {
-      voiceTriedWindowsFallback = false;
+      voiceTriedNativeFallback = false;
       focusBox();
       const selStart = textareaEl?.selectionStart ?? text.length;
       const selEnd = textareaEl?.selectionEnd ?? text.length;
@@ -505,22 +532,20 @@
         pythonPath: store.voicePythonPath,
       });
       voiceEngineUsed = res?.engine || reqMode;
-      const tag = voiceEngineUsed === 'whisper'
-        ? (res?.device ? `Whisper ${res.device.toUpperCase()}` : 'Whisper')
-        : 'Windows Offline';
+      const tag = formatVoiceEngineTag(voiceEngineUsed, res?.device);
       voiceStatusText = mode === 'ptt' ? `Listening (PTT) · ${tag}` : `Listening (Hands-free) · ${tag}`;
     } catch (err) {
-      if (reqMode === 'auto' && !voiceTriedWindowsFallback) {
-        voiceTriedWindowsFallback = true;
-        await startDictation(mode, 'windows');
+      if (reqMode === 'auto' && !voiceTriedNativeFallback) {
+        voiceTriedNativeFallback = true;
+        await startDictation(mode, nativeFallbackEngine);
         return;
       }
-      if (reqMode === 'whisper') {
+      if (reqMode === 'whisper' || reqMode === 'macos' || reqMode === 'windows') {
         listeningVoice = false;
         voiceMode = 'idle';
         voiceStatusText = '';
         rightCtrl.resetToIdle();
-        store.showToast(String(err || 'Whisper voice engine unavailable.'), 'warn');
+        store.showToast(String(err || 'Voice engine unavailable.'), 'warn');
         return;
       }
       startWebViewFallbackVoice();
@@ -573,8 +598,7 @@
       syncDictationIntoBox();
     } else if (ev.kind === 'voice-state') {
       const eng = ev.engine || voiceEngineUsed;
-      const dev = ev.device ? ` ${ev.device.toUpperCase()}` : '';
-      const tag = eng === 'whisper' ? `Whisper${dev}` : eng === 'windows' ? 'Windows Offline' : eng;
+      const tag = formatVoiceEngineTag(eng, ev.device);
       if (ev.state === 'loading') {
         voiceStatusText = ev.detail || 'Loading Whisper…';
       } else if (ev.state === 'listening') {
@@ -583,11 +607,19 @@
         voiceStatusText =
           voiceMode === 'ptt' ? `Listening (PTT) · ${tag}` : `Listening (Hands-free) · ${tag}`;
       } else if (ev.state === 'error') {
-        if (store.voiceEngine === 'auto' && eng === 'whisper' && !voiceTriedWindowsFallback && listeningVoice) {
-          voiceTriedWindowsFallback = true;
-          void startDictation(voiceMode === 'ptt' ? 'ptt' : 'hands-free', 'windows');
+        if (store.voiceEngine === 'auto' && eng === 'whisper' && !voiceTriedNativeFallback && listeningVoice) {
+          voiceTriedNativeFallback = true;
+          void startDictation(voiceMode === 'ptt' ? 'ptt' : 'hands-free', nativeFallbackEngine);
         } else if (listeningVoice) {
-          startWebViewFallbackVoice();
+          if (ev.detail && (store.voiceEngine === 'macos' || store.voiceEngine === 'whisper' || isMac)) {
+            listeningVoice = false;
+            voiceMode = 'idle';
+            voiceStatusText = '';
+            rightCtrl.resetToIdle();
+            store.showToast(ev.detail, 'warn');
+          } else {
+            startWebViewFallbackVoice();
+          }
         }
       } else if (ev.state === 'idle') {
         listeningVoice = false;
@@ -595,6 +627,24 @@
         voiceStatusText = '';
         rightCtrl.resetToIdle();
       }
+    }
+  });
+
+  // On macOS, native AppKit `flagsChanged:` monitor emits `voice-hotkey` for Right Option (`AltRight`)
+  // so standalone modifier presses work reliably even when WKWebView swallows them.
+  let lastHandledHotkeySeq = 0;
+  $effect(() => {
+    const seq = store.voiceHotkeySeq;
+    if (seq === lastHandledHotkeySeq) return;
+    lastHandledHotkeySeq = seq;
+    if (!isMac || store.activeTabId !== tab.id) return;
+    const ev = store.lastVoiceHotkey;
+    if (!ev || ev.code !== voiceHotkeyCode) return;
+    if (ev.pressed) {
+      if (isVoiceHotkeyBlockedTarget(document.activeElement)) return;
+      rightCtrl.onKeyDown(ev.code, false);
+    } else {
+      rightCtrl.onKeyUp(ev.code);
     }
   });
 
@@ -617,12 +667,16 @@
       void stopDictation();
       return;
     }
+    // On macOS, AltRight down/up is driven by the native AppKit FlagsChanged monitor above
+    // to prevent double-firing while still canceling PTT on any other key press (e.g. Option+Arrow).
+    if (isMac && e.code === voiceHotkeyCode) return;
     if (isVoiceHotkeyBlockedTarget(e.target)) return;
     rightCtrl.onKeyDown(e.code, e.repeat);
   }
 
   function onGlobalVoiceKeyUp(e: KeyboardEvent) {
     if (store.activeTabId !== tab.id) return;
+    if (isMac && e.code === voiceHotkeyCode) return;
     rightCtrl.onKeyUp(e.code);
   }
 
@@ -1074,7 +1128,9 @@
       class="mic-btn"
       class:listening={listeningVoice}
       disabled={isReadOnlyLocked}
-      title="Voice dictation: click or double-tap Right Ctrl for hands-free · hold Right Ctrl for Push-to-Talk"
+      title={isMac
+        ? 'Voice dictation: click or double-tap Right Option (⌥) for hands-free · hold Right Option (⌥) for Push-to-Talk'
+        : 'Voice dictation: click or double-tap Right Ctrl for hands-free · hold Right Ctrl for Push-to-Talk'}
       aria-label="Voice input"
       onclick={toggleVoice}
     >

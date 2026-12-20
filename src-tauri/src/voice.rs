@@ -2,8 +2,10 @@
 //!
 //! Engine chain (`Auto` mode):
 //!   1. Local `faster-whisper` streaming sidecar (CUDA / CPU INT8 auto-detect, kept warm after first start)
-//!   2. Windows native offline `System.Speech.Recognition` (`MS-1033-80-DESK`, zero Internet / privacy toggle)
-//!   3. UI falls back to WebView2 `SpeechRecognition` / `Win+H` toast only if both local engines fail.
+//!   2. OS native fallback:
+//!      - Windows: offline `System.Speech.Recognition` (`MS-1033-80-DESK`, zero Internet / privacy toggle)
+//!      - macOS: Apple `Speech.framework` (`SFSpeechRecognizer`, on-device when supported) via bundled `omega-speech`
+//!   3. UI falls back to WebView `SpeechRecognition` / platform dictation toast only if local engines fail.
 
 use crate::core::EmitFn;
 use serde_json::{json, Value};
@@ -12,6 +14,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(windows))]
+use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
 
 #[cfg(windows)]
@@ -341,6 +345,7 @@ try { $rec.Dispose() } catch {}
 pub enum VoiceEngineKind {
     Whisper,
     Windows,
+    MacOS,
 }
 
 impl VoiceEngineKind {
@@ -348,11 +353,50 @@ impl VoiceEngineKind {
         match self {
             VoiceEngineKind::Whisper => "whisper",
             VoiceEngineKind::Windows => "windows",
+            VoiceEngineKind::MacOS => "macos",
         }
     }
 }
 
-/// Detect a usable `faster-whisper` Python executable (venv or custom).
+#[cfg(not(windows))]
+fn probe_system_whisper_python() -> Option<PathBuf> {
+    static CACHED: OnceLock<Option<PathBuf>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let mut candidates: Vec<PathBuf> = vec![
+                PathBuf::from("/opt/homebrew/bin/python3"),
+                PathBuf::from("/usr/local/bin/python3"),
+            ];
+            if let Some(path_env) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&path_env) {
+                    let p = dir.join("python3");
+                    if p.is_file() && !candidates.iter().any(|c| c == &p) {
+                        candidates.push(p);
+                    }
+                }
+            }
+            for cand in candidates {
+                if !cand.is_file() {
+                    continue;
+                }
+                let ok = Command::new(&cand)
+                    .args(["-c", "import faster_whisper, sounddevice, numpy"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if ok {
+                    return Some(cand);
+                }
+            }
+            None
+        })
+        .clone()
+}
+
+/// Detect a usable `faster-whisper` Python executable (venv, custom path, or verified system Python).
 pub fn resolve_whisper_python(sh_home: &Path, configured: Option<&str>) -> Option<PathBuf> {
     if let Some(p) = configured.map(str::trim).filter(|s| !s.is_empty()) {
         let pb = PathBuf::from(p);
@@ -382,11 +426,47 @@ pub fn resolve_whisper_python(sh_home: &Path, configured: Option<&str>) -> Optio
             return Some(c);
         }
     }
+    #[cfg(not(windows))]
+    {
+        return probe_system_whisper_python();
+    }
+    #[cfg(windows)]
     None
 }
 
-/// Choose engine order given user preference (`auto` | `whisper` | `windows`) and availability.
-pub fn select_engine_chain(mode: &str, whisper_available: bool) -> Vec<VoiceEngineKind> {
+/// Locate the bundled macOS native `SFSpeechRecognizer` helper (`omega-speech`).
+pub fn resolve_macos_speech_bin(sh_home: &Path) -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let bundled = dir.join("omega-speech");
+            if bundled.is_file() {
+                return Some(bundled);
+            }
+        }
+    }
+    let home_helper = sh_home.join("voice").join("omega-speech");
+    if home_helper.is_file() {
+        return Some(home_helper);
+    }
+    None
+}
+
+/// Choose engine order given user preference (`auto` | `whisper` | `windows` | `macos` | `native`),
+/// Whisper availability, and target OS flags.
+pub fn select_engine_chain_for_os(
+    mode: &str,
+    whisper_available: bool,
+    is_windows: bool,
+    is_macos: bool,
+) -> Vec<VoiceEngineKind> {
+    let native = if is_windows {
+        Some(VoiceEngineKind::Windows)
+    } else if is_macos {
+        Some(VoiceEngineKind::MacOS)
+    } else {
+        None
+    };
+
     match mode.trim().to_ascii_lowercase().as_str() {
         "whisper" => {
             if whisper_available {
@@ -395,15 +475,42 @@ pub fn select_engine_chain(mode: &str, whisper_available: bool) -> Vec<VoiceEngi
                 Vec::new()
             }
         }
-        "windows" => vec![VoiceEngineKind::Windows],
-        _ => {
-            if whisper_available {
-                vec![VoiceEngineKind::Whisper, VoiceEngineKind::Windows]
-            } else {
+        "windows" => {
+            if is_windows {
                 vec![VoiceEngineKind::Windows]
+            } else {
+                Vec::new()
             }
         }
+        "macos" => {
+            if is_macos {
+                vec![VoiceEngineKind::MacOS]
+            } else {
+                Vec::new()
+            }
+        }
+        "native" | "os" => native.into_iter().collect(),
+        _ => {
+            let mut chain = Vec::new();
+            if whisper_available {
+                chain.push(VoiceEngineKind::Whisper);
+            }
+            if let Some(os_eng) = native {
+                chain.push(os_eng);
+            }
+            chain
+        }
     }
+}
+
+/// Choose engine order for the current host OS.
+pub fn select_engine_chain(mode: &str, whisper_available: bool) -> Vec<VoiceEngineKind> {
+    select_engine_chain_for_os(
+        mode,
+        whisper_available,
+        cfg!(windows),
+        cfg!(target_os = "macos"),
+    )
 }
 
 /// Parse a JSON line emitted by a voice sidecar into an Omega `sh` event payload.
@@ -477,6 +584,9 @@ impl VoiceManager {
 
     pub fn status(&self, configured_python: Option<&str>) -> Value {
         let py = resolve_whisper_python(&self.sh_home, configured_python);
+        let macos_avail =
+            cfg!(target_os = "macos") && resolve_macos_speech_bin(&self.sh_home).is_some();
+        let windows_avail = cfg!(windows);
         let (active_engine, device, alive) = self
             .sidecar
             .lock()
@@ -494,7 +604,9 @@ impl VoiceManager {
         json!({
             "whisperAvailable": py.is_some(),
             "whisperPython": py.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-            "windowsAvailable": cfg!(windows),
+            "windowsAvailable": windows_avail,
+            "macosAvailable": macos_avail,
+            "nativeAvailable": windows_avail || macos_avail,
             "activeEngine": if alive { active_engine } else { String::new() },
             "device": if alive { device } else { String::new() },
             "warm": alive
@@ -530,7 +642,7 @@ impl VoiceManager {
                 #[cfg(not(windows))]
                 {
                     let _ = ps_script;
-                    return Err("Windows speech recognition is only available on Windows. Install a local Whisper Python venv under ~/.omega/voice/.venv to use dictation on macOS.".to_string());
+                    return Err("Windows speech recognition is only available on Windows.".to_string());
                 }
                 #[cfg(windows)]
                 {
@@ -538,6 +650,19 @@ impl VoiceManager {
                     c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
                         .arg(&ps_script);
                     c
+                }
+            }
+            VoiceEngineKind::MacOS => {
+                #[cfg(not(target_os = "macos"))]
+                {
+                    return Err("macOS Speech Recognition is only available on macOS.".to_string());
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let helper = resolve_macos_speech_bin(&self.sh_home).ok_or_else(|| {
+                        "macOS Speech helper (omega-speech) not found in app bundle.".to_string()
+                    })?;
+                    Command::new(helper)
                 }
             }
         };
@@ -621,10 +746,13 @@ impl VoiceManager {
         let py = resolve_whisper_python(&self.sh_home, configured_python);
         let chain = select_engine_chain(mode, py.is_some());
         if chain.is_empty() {
-            return Err(
-                "Local faster-whisper Python venv not found. Switch Voice Engine to Auto or Windows Offline Speech in Settings."
-                    .to_string(),
-            );
+            #[cfg(target_os = "macos")]
+            let hint = "Local faster-whisper Python environment not found. Switch Voice Engine to Auto or macOS Native Speech in Settings.";
+            #[cfg(windows)]
+            let hint = "Local faster-whisper Python venv not found. Switch Voice Engine to Auto or Windows Offline Speech in Settings.";
+            #[cfg(all(not(windows), not(target_os = "macos")))]
+            let hint = "Local faster-whisper Python environment not found. Configure Whisper Python path in Settings.";
+            return Err(hint.to_string());
         }
 
         let mut guard = self.sidecar.lock().map_err(|_| "voice lock poisoned")?;
@@ -706,20 +834,45 @@ mod tests {
 
     #[test]
     fn voice_engine_chain_selection_and_event_parsing() {
+        // Windows chains
         assert_eq!(
-            select_engine_chain("auto", true),
+            select_engine_chain_for_os("auto", true, true, false),
             vec![VoiceEngineKind::Whisper, VoiceEngineKind::Windows]
         );
         assert_eq!(
-            select_engine_chain("auto", false),
+            select_engine_chain_for_os("auto", false, true, false),
             vec![VoiceEngineKind::Windows]
         );
         assert_eq!(
-            select_engine_chain("windows", true),
+            select_engine_chain_for_os("windows", true, true, false),
             vec![VoiceEngineKind::Windows]
         );
-        assert!(select_engine_chain("whisper", false).is_empty());
+        assert_eq!(
+            select_engine_chain_for_os("native", false, true, false),
+            vec![VoiceEngineKind::Windows]
+        );
+        assert!(select_engine_chain_for_os("whisper", false, true, false).is_empty());
 
+        // macOS chains
+        assert_eq!(
+            select_engine_chain_for_os("auto", true, false, true),
+            vec![VoiceEngineKind::Whisper, VoiceEngineKind::MacOS]
+        );
+        assert_eq!(
+            select_engine_chain_for_os("auto", false, false, true),
+            vec![VoiceEngineKind::MacOS]
+        );
+        assert_eq!(
+            select_engine_chain_for_os("macos", true, false, true),
+            vec![VoiceEngineKind::MacOS]
+        );
+        assert_eq!(
+            select_engine_chain_for_os("native", false, false, true),
+            vec![VoiceEngineKind::MacOS]
+        );
+        assert!(select_engine_chain_for_os("windows", false, false, true).is_empty());
+
+        // Event parsing
         let ev = parse_sidecar_event(
             r#"{"type":"partial","text":"hello world","engine":"whisper"}"#,
             "tab-1",
@@ -730,12 +883,13 @@ mod tests {
         assert_eq!(ev["text"], "hello world");
 
         let ev2 = parse_sidecar_event(
-            r#"{"type":"final","sid":"tab-2","text":"done.","engine":"windows"}"#,
+            r#"{"type":"final","sid":"tab-2","text":"done.","engine":"macos"}"#,
             "tab-1",
         )
         .unwrap();
         assert_eq!(ev2["kind"], "voice-final");
         assert_eq!(ev2["id"], "tab-2");
         assert_eq!(ev2["text"], "done.");
+        assert_eq!(ev2["engine"], "macos");
     }
 }

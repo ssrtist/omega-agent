@@ -411,6 +411,51 @@ fn ensure_macos_gui_path() {
     }
 }
 
+/// On macOS, standalone modifier keys (such as Right Option `0x3D`) arrive as AppKit `flagsChanged:`
+/// events rather than `keyDown:`/`keyUp:`, which `WKWebView` can miss or swallow.
+/// Install a lightweight local `NSEvent` monitor to emit `voice-hotkey` transitions cleanly to the UI
+/// without altering normal Option key behavior.
+#[cfg(target_os = "macos")]
+fn install_macos_voice_hotkey_monitor(emit: EmitFn) {
+    use block2::RcBlock;
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags};
+    use std::ptr::NonNull;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const KVK_RIGHT_OPTION: u16 = 0x3D;
+    const NX_DEVICELALTKEYMASK: usize = 0x0000_0020;
+    const NX_DEVICERALTKEYMASK: usize = 0x0000_0040;
+
+    let r_opt_down = Arc::new(AtomicBool::new(false));
+    let block = RcBlock::new(move |ev: NonNull<NSEvent>| -> *mut NSEvent {
+        let ev_ref = unsafe { ev.as_ref() };
+        if ev_ref.keyCode() == KVK_RIGHT_OPTION {
+            let flags = ev_ref.modifierFlags();
+            let bits = flags.bits();
+            let r_bit = (bits & NX_DEVICERALTKEYMASK) != 0;
+            let l_bit = (bits & NX_DEVICELALTKEYMASK) != 0;
+            let opt_on = flags.contains(NSEventModifierFlags::Option);
+            let is_down = if r_bit || l_bit { r_bit } else { opt_on };
+            let prev = r_opt_down.swap(is_down, Ordering::SeqCst);
+            if prev != is_down {
+                (emit)(json!({
+                    "kind": "voice-hotkey",
+                    "code": "AltRight",
+                    "pressed": is_down
+                }));
+            }
+        }
+        ev.as_ptr()
+    });
+
+    if let Some(monitor) = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::FlagsChanged, &block)
+    } {
+        // Keep the app-lifetime monitor alive until process exit.
+        std::mem::forget(monitor);
+    }
+}
+
 pub fn run(workspace_arg: Option<String>) {
     #[cfg(target_os = "macos")]
     ensure_macos_gui_path();
@@ -492,6 +537,8 @@ pub fn run(workspace_arg: Option<String>) {
             let emit: EmitFn = Arc::new(move |ev: Value| {
                 let _ = handle.emit("sh", vec![ev]);
             });
+            #[cfg(target_os = "macos")]
+            install_macos_voice_hotkey_monitor(Arc::clone(&emit));
             let core = Arc::new(Core::new(
                 home_for_setup,
                 ws_for_setup.clone(),

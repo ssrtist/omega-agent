@@ -362,7 +362,7 @@ class AppStore {
   /** Session tab IDs explicitly force-unlocked by the user while an external lock is present. */
   forceUnlocked = $state<Record<string, boolean>>({});
   /** Voice dictation preferences & streaming event bus. */
-  voiceEngine = $state<'auto' | 'whisper' | 'windows'>('auto');
+  voiceEngine = $state<'auto' | 'whisper' | 'windows' | 'macos' | 'native'>('auto');
   voicePythonPath = $state('');
   voiceEventSeq = $state(0);
   lastVoiceEvent = $state<{
@@ -374,11 +374,16 @@ class AppStore {
     detail?: string;
     text?: string;
   } | null>(null);
+  voiceHotkeySeq = $state(0);
+  lastVoiceHotkey = $state<{ code: string; pressed: boolean } | null>(null);
   private extLockTimer: ReturnType<typeof setInterval> | null = null;
   private extLockPollBusy = false;
   /** Per-tab chat scroll position and composer caret (preserved across tab switches). */
   tabScrollState: Record<string, { scrollTop: number; stickToBottom: boolean }> = {};
   tabCaretState: Record<string, { start: number; end: number }> = {};
+  /** Explicit scroll-to-bottom signal (e.g., when user sends a new prompt). */
+  scrollBottomSeq = $state(0);
+  scrollBottomTabId = $state('');
 
   // Tabs
   tabs = $state<WorkspaceTab[]>([]);
@@ -568,7 +573,13 @@ class AppStore {
       if (typeof glob.encourageParallelTools === 'boolean') {
         this.encourageParallelTools = glob.encourageParallelTools;
       }
-      if (glob.voiceEngine === 'auto' || glob.voiceEngine === 'whisper' || glob.voiceEngine === 'windows') {
+      if (
+        glob.voiceEngine === 'auto' ||
+        glob.voiceEngine === 'whisper' ||
+        glob.voiceEngine === 'windows' ||
+        glob.voiceEngine === 'macos' ||
+        glob.voiceEngine === 'native'
+      ) {
         this.voiceEngine = glob.voiceEngine;
       }
       if (typeof glob.voicePythonPath === 'string') {
@@ -1107,6 +1118,14 @@ class AppStore {
         this.voiceEventSeq += 1;
         break;
       }
+      case 'voice-hotkey': {
+        this.lastVoiceHotkey = {
+          code: typeof ev.code === 'string' ? ev.code : '',
+          pressed: Boolean(ev.pressed),
+        };
+        this.voiceHotkeySeq += 1;
+        break;
+      }
       default:
         break;
     }
@@ -1347,10 +1366,20 @@ class AppStore {
     }
   }
 
+  requestScrollToBottom(tabId: string): void {
+    this.tabScrollState[tabId] = {
+      scrollTop: Number.MAX_SAFE_INTEGER,
+      stickToBottom: true,
+    };
+    this.scrollBottomTabId = tabId;
+    this.scrollBottomSeq += 1;
+  }
+
   async sendFromComposer(tabId: string, rawText: string, mode: 'send' | 'steer' = 'send'): Promise<void> {
     const trimmed = rawText.trim();
     if (!trimmed) return;
     this.setComposerDraft(tabId, '');
+    this.requestScrollToBottom(tabId);
 
     // Save prompt history (CMP-02) including `!` PowerShell commands
     const hist = this.promptHistory[tabId] ?? [];

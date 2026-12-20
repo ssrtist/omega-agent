@@ -77,18 +77,21 @@ export interface RightCtrlOptions {
   holdMs?: number;
   /** Max gap in ms between two taps for Double-Tap hands-free toggle (default 350ms). */
   doubleTapMs?: number;
+  /** KeyboardEvent.code to track (default `'ControlRight'`; macOS uses `'AltRight'`). */
+  hotkeyCode?: string;
 }
 
 /**
- * Tracks `ControlRight` keydown/keyup events:
+ * Tracks dictation hotkey (`ControlRight` on Windows/Linux, `AltRight` on macOS) keydown/keyup events:
  * - Hold >= `holdMs` (with no other key pressed): enters Push-to-Talk (`ptt`) until keyup.
  * - Double-tap (2 quick taps within `doubleTapMs`): enters `hands-free` toggle mode.
  * - Single tap while in `hands-free` mode: stops dictation.
- * - Any other key pressed while Right Ctrl is down cancels PTT/double-tap so Ctrl+C / Ctrl+V etc. never trigger mic.
+ * - Any other key pressed while hotkey is down cancels PTT/double-tap so combos never trigger mic.
  */
 export class RightCtrlController {
   private holdMs: number;
   private doubleTapMs: number;
+  private hotkeyCode: string;
   private cb: RightCtrlCallbacks;
 
   mode: DictationMode = 'idle';
@@ -101,6 +104,7 @@ export class RightCtrlController {
     this.cb = cb;
     this.holdMs = opts?.holdMs ?? 260;
     this.doubleTapMs = opts?.doubleTapMs ?? 350;
+    this.hotkeyCode = opts?.hotkeyCode ?? 'ControlRight';
   }
 
   private clearHoldTimer(): void {
@@ -125,8 +129,8 @@ export class RightCtrlController {
   }
 
   onKeyDown(code: string, repeat: boolean, nowMs: number = Date.now()): void {
-    if (code !== 'ControlRight') {
-      // Another key pressed while Right Ctrl is held -> treat as Ctrl+<key> shortcut, never dictation
+    if (code !== this.hotkeyCode) {
+      // Another key pressed while hotkey is held -> treat as shortcut combo, never dictation
       if (this.ctrlDown) {
         this.comboUsed = true;
         this.clearHoldTimer();
@@ -172,7 +176,7 @@ export class RightCtrlController {
   }
 
   onKeyUp(code: string, nowMs: number = Date.now()): void {
-    if (code !== 'ControlRight') return;
+    if (code !== this.hotkeyCode) return;
     const wasDown = this.ctrlDown;
     const usedCombo = this.comboUsed;
     this.ctrlDown = false;
