@@ -357,6 +357,28 @@ class AppStore {
   } | null>(null);
   /** Reactive running status & live phase for all sessions (including background Terminal Coach). */
   runningSessions = $state<Record<string, { startedAt: number; phase: string }>>({});
+  /** External `agy.exe` / TUI lock map keyed by conversationId (`Items 1C & 3`). */
+  externalLocks = $state<Record<string, { locked: boolean; source: string; pids: number[] }>>({});
+  /** Session tab IDs explicitly force-unlocked by the user while an external lock is present. */
+  forceUnlocked = $state<Record<string, boolean>>({});
+  /** Voice dictation preferences & streaming event bus. */
+  voiceEngine = $state<'auto' | 'whisper' | 'windows'>('auto');
+  voicePythonPath = $state('');
+  voiceEventSeq = $state(0);
+  lastVoiceEvent = $state<{
+    kind: string;
+    id: string;
+    state?: string;
+    engine?: string;
+    device?: string;
+    detail?: string;
+    text?: string;
+  } | null>(null);
+  private extLockTimer: ReturnType<typeof setInterval> | null = null;
+  private extLockPollBusy = false;
+  /** Per-tab chat scroll position and composer caret (preserved across tab switches). */
+  tabScrollState: Record<string, { scrollTop: number; stickToBottom: boolean }> = {};
+  tabCaretState: Record<string, { start: number; end: number }> = {};
 
   // Tabs
   tabs = $state<WorkspaceTab[]>([]);
@@ -546,6 +568,12 @@ class AppStore {
       if (typeof glob.encourageParallelTools === 'boolean') {
         this.encourageParallelTools = glob.encourageParallelTools;
       }
+      if (glob.voiceEngine === 'auto' || glob.voiceEngine === 'whisper' || glob.voiceEngine === 'windows') {
+        this.voiceEngine = glob.voiceEngine;
+      }
+      if (typeof glob.voicePythonPath === 'string') {
+        this.voicePythonPath = glob.voicePythonPath;
+      }
       if (typeof glob.zoom === 'number') this.zoom = glob.zoom;
       if (glob.density === 'compact' || glob.density === 'comfortable') {
         this.density = glob.density;
@@ -678,6 +706,14 @@ class AppStore {
           this.refreshQuota(false);
         }
       }, 15_000);
+
+      // External `agy.exe` / TUI lock & live read-only sync poll (every 2.5 s)
+      void this.pollExternalLocks();
+      this.extLockTimer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        if (!this.tabs.some((t) => t.kind === 'session')) return;
+        void this.pollExternalLocks();
+      }, 2_500);
 
       this.ready = true;
       setTimeout(() => {
@@ -1056,6 +1092,21 @@ class AppStore {
         if (url) this.confirmExternalLink(url);
         break;
       }
+      case 'voice-state':
+      case 'voice-partial':
+      case 'voice-final': {
+        this.lastVoiceEvent = {
+          kind: ev.kind,
+          id: sid,
+          state: typeof ev.state === 'string' ? ev.state : undefined,
+          engine: typeof ev.engine === 'string' ? ev.engine : undefined,
+          device: typeof ev.device === 'string' ? ev.device : undefined,
+          detail: typeof ev.detail === 'string' ? ev.detail : undefined,
+          text: typeof ev.text === 'string' ? ev.text : undefined,
+        };
+        this.voiceEventSeq += 1;
+        break;
+      }
       default:
         break;
     }
@@ -1138,6 +1189,86 @@ class AppStore {
     this.tabs = [...this.tabs, tab];
     this.selectTab(tab.id);
     await this.loadSessionData(tab.id);
+  }
+
+  getExternalLock(tabId: string): { locked: boolean; source: string; pids: number[] } | null {
+    const convId = this.sessionMeta[tabId]?.conversationId || tabId;
+    const hit = this.externalLocks[convId] ?? this.externalLocks[tabId];
+    return hit?.locked ? hit : null;
+  }
+
+  isTabExternallyLocked(tabId: string): boolean {
+    return Boolean(this.getExternalLock(tabId)) && !this.forceUnlocked[tabId];
+  }
+
+  forceUnlockTab(tabId: string): void {
+    this.forceUnlocked = { ...this.forceUnlocked, [tabId]: true };
+    this.showToast(
+      'Force-unlocked tab. Avoid sending in both Omega and external agy.exe at the same time.',
+      'warn',
+    );
+  }
+
+  private async pullIncrementalEvents(tabId: string): Promise<void> {
+    const conv = this.conversations[tabId];
+    if (!conv || conv.offset <= 0) return;
+    const res = await call<{
+      offset: number;
+      start: number;
+      size: number;
+      events: ConvEvent[];
+      truncated: boolean;
+    }>('read_events', { id: tabId, offset: conv.offset, maxBytes: 2 * 1024 * 1024 }).catch(() => null);
+    if (!res) return;
+    if (res.events.length > 0 || res.offset > conv.offset) {
+      const seen = new Set(conv.events.map((e) => e.id).filter(Boolean));
+      const fresh = res.events.filter((e) => !e.id || !seen.has(e.id));
+      this.conversations = {
+        ...this.conversations,
+        [tabId]: {
+          ...conv,
+          events: fresh.length > 0 ? [...conv.events, ...fresh] : conv.events,
+          offset: Math.max(conv.offset, res.offset),
+          size: Math.max(conv.size, res.size),
+        },
+      };
+    }
+  }
+
+  async pollExternalLocks(): Promise<void> {
+    if (this.extLockPollBusy) return;
+    this.extLockPollBusy = true;
+    try {
+      const res = await call<{
+        locks?: Record<string, { locked: boolean; source: string; pids: number[] }>;
+      }>('external_locks').catch(() => null);
+      if (!res || !res.locks) return;
+      const prevLocks = this.externalLocks;
+      const nextLocks = res.locks;
+      this.externalLocks = nextLocks;
+
+      for (const tab of this.tabs) {
+        if (tab.kind !== 'session') continue;
+        const cid = this.sessionMeta[tab.id]?.conversationId || tab.id;
+        const wasLocked = Boolean(prevLocks[cid]?.locked || prevLocks[tab.id]?.locked);
+        const nowLocked = Boolean(nextLocks[cid]?.locked || nextLocks[tab.id]?.locked);
+
+        if (nowLocked) {
+          // Live-stream external messages into the read-only Omega tab
+          void this.pullIncrementalEvents(tab.id);
+        } else if (wasLocked && !nowLocked) {
+          if (this.forceUnlocked[tab.id]) {
+            const copy = { ...this.forceUnlocked };
+            delete copy[tab.id];
+            this.forceUnlocked = copy;
+          }
+          await this.pullIncrementalEvents(tab.id);
+          this.showToast(`External agy.exe closed: "${tab.title}" unlocked and synced.`, 'ok');
+        }
+      }
+    } finally {
+      this.extLockPollBusy = false;
+    }
   }
 
   async loadSessionData(id: string): Promise<void> {
@@ -3703,6 +3834,8 @@ class AppStore {
       uiMode: this.uiMode,
       autoRead: this.autoRead,
       encourageParallelTools: this.encourageParallelTools,
+      voiceEngine: this.voiceEngine,
+      voicePythonPath: this.voicePythonPath,
       instructions: this.instructions,
       viewDefaults: { ...this.viewDefaults },
     };

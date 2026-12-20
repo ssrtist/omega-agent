@@ -18,6 +18,7 @@
   let scrollEl: HTMLDivElement | undefined = $state();
   let findInputEl: HTMLInputElement | undefined = $state();
   let stickToBottom = $state(true);
+  let restoringScroll = false;
   let subPanelOpen = $state(false);
 
   $effect(() => {
@@ -100,13 +101,51 @@
   });
 
   function onScroll() {
-    if (!scrollEl) return;
+    if (!scrollEl || restoringScroll) return;
     const dist = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
     stickToBottom = dist < 80;
+    store.tabScrollState[tab.id] = {
+      scrollTop: scrollEl.scrollTop,
+      stickToBottom,
+    };
+  }
+
+  function applyTabScroll(tid: string) {
+    if (!scrollEl) return;
+    const saved = store.tabScrollState[tid];
+    const shouldStick = saved ? saved.stickToBottom : true;
+    stickToBottom = shouldStick;
+    restoringScroll = true;
+    const targetTop = saved && !shouldStick ? saved.scrollTop : scrollEl.scrollHeight;
+    scrollEl.scrollTop = targetTop;
+    requestAnimationFrame(() => {
+      if (scrollEl && tab.id === tid) {
+        const curSaved = store.tabScrollState[tid];
+        if (!curSaved || curSaved.stickToBottom) {
+          scrollEl.scrollTop = scrollEl.scrollHeight;
+        } else {
+          scrollEl.scrollTop = curSaved.scrollTop;
+        }
+      }
+      restoringScroll = false;
+    });
   }
 
   $effect(() => {
-    // Auto-stick to bottom when new items or streaming deltas arrive
+    // Restore per-tab scroll position on tab switch (never let reused scrollEl clamp to top)
+    const tid = tab.id;
+    const saved = store.tabScrollState[tid];
+    stickToBottom = saved ? saved.stickToBottom : true;
+    restoringScroll = true;
+    tick().then(() => {
+      if (tab.id !== tid) return;
+      applyTabScroll(tid);
+    });
+  });
+
+  $effect(() => {
+    // Auto-stick to bottom when new items or streaming deltas arrive (or initial load finishes)
+    const tid = tab.id;
     const _len = items.length;
     const _delta = conv?.streamingDelta?.length ?? 0;
     const _blk = blocks.length;
@@ -114,8 +153,12 @@
     void _delta;
     void _blk;
     if (stickToBottom && scrollEl) {
+      restoringScroll = true;
       tick().then(() => {
-        if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
+        if (scrollEl && tab.id === tid && stickToBottom) {
+          scrollEl.scrollTop = scrollEl.scrollHeight;
+        }
+        restoringScroll = false;
       });
     }
   });

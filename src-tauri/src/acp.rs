@@ -2,6 +2,7 @@
 
 use crate::ask::AskManager;
 use crate::permask::PermBroker;
+use crate::sessions;
 use crate::shellperm::{self, Decision, ShellRules};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -103,6 +104,8 @@ pub struct AcpHost {
     alive: AtomicBool,
     last_used_ms: AtomicU64,
     last_update_ms: AtomicU64,
+    last_transcript_len: AtomicU64,
+    last_transcript_mtime_ms: AtomicU64,
     open_subagents: AtomicU64,
     rules: Mutex<Option<ShellRules>>,
     unattended: AtomicBool,
@@ -200,6 +203,8 @@ impl AcpHost {
             alive: AtomicBool::new(true),
             last_used_ms: AtomicU64::new(now_ms()),
             last_update_ms: AtomicU64::new(now_ms()),
+            last_transcript_len: AtomicU64::new(0),
+            last_transcript_mtime_ms: AtomicU64::new(0),
             open_subagents: AtomicU64::new(0),
             rules: Mutex::new(rules_opt),
             unattended: AtomicBool::new(params.unattended),
@@ -294,6 +299,8 @@ impl AcpHost {
                 *g = Some(new_cid);
             }
         }
+
+        host.record_transcript_stat();
 
         Ok(host)
     }
@@ -734,6 +741,7 @@ impl AcpHost {
 
         self.prompting.store(false, Ordering::SeqCst);
         self.last_used_ms.store(now_ms(), Ordering::SeqCst);
+        self.record_transcript_stat();
 
         let final_text = self
             .turn_text_acc
@@ -878,6 +886,50 @@ impl AcpHost {
     pub fn conversation_id(&self) -> Option<String> {
         self.conversation_id.lock().ok().and_then(|g| g.clone())
     }
+
+    /// Snapshot current `transcript.jsonl` `(len, mtime_ms)` so external writes can be detected before reusing this host (1A).
+    pub fn record_transcript_stat(&self) {
+        if let Some(cid) = self.conversation_id() {
+            if let Some((len, mtime)) = sessions::transcript_len_and_mtime_ms(&cid) {
+                self.last_transcript_len.store(len, Ordering::SeqCst);
+                self.last_transcript_mtime_ms.store(mtime, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Returns true if `transcript.jsonl` was modified on disk outside this host's own turns (1A).
+    pub fn transcript_changed_externally(&self) -> bool {
+        let Some(cid) = self.conversation_id() else {
+            return false;
+        };
+        let Some((cur_len, cur_mtime)) = sessions::transcript_len_and_mtime_ms(&cid) else {
+            return false;
+        };
+        let rec_len = self.last_transcript_len.load(Ordering::SeqCst);
+        let rec_mtime = self.last_transcript_mtime_ms.load(Ordering::SeqCst);
+        let last_used = self.last_used_ms.load(Ordering::SeqCst);
+        detect_external_transcript_growth(rec_len, rec_mtime, cur_len, cur_mtime, last_used)
+    }
+}
+
+/// Pure helper for Item 1A: true when disk transcript grew/changed well after our last ACP turn.
+pub fn detect_external_transcript_growth(
+    recorded_len: u64,
+    recorded_mtime_ms: u64,
+    current_len: u64,
+    current_mtime_ms: u64,
+    last_used_ms: u64,
+) -> bool {
+    // Allow 2s grace after our own turn for Antigravity to finish flushing the final JSONL line
+    const FLUSH_GRACE_MS: u64 = 2_000;
+    if recorded_len == 0 && recorded_mtime_ms == 0 {
+        return current_len > 0 && current_mtime_ms > last_used_ms.saturating_add(FLUSH_GRACE_MS);
+    }
+    if current_len == recorded_len && current_mtime_ms == recorded_mtime_ms {
+        return false;
+    }
+    let baseline = recorded_mtime_ms.max(last_used_ms);
+    current_len != recorded_len && current_mtime_ms > baseline.saturating_add(FLUSH_GRACE_MS)
 }
 
 #[derive(Clone)]
@@ -929,20 +981,26 @@ impl AcpPool {
             .filter(|h| h.is_alive())
     }
 
-    /// Return an existing warm host (restarting if `acp_key` changed) or spawn a new one (`ENG-06`, `ENG-08`).
+    /// Return an existing warm host (restarting if `acp_key` changed or transcript changed externally) or spawn a new one (`ENG-06`, `ENG-08`, `1A`).
     pub fn acquire(&self, agy_path: &str, params: &AcpTurnParams) -> Result<Arc<AcpHost>, String> {
         let key = params.acp_key();
         let existing = self.hosts.lock().ok().and_then(|g| g.get(&params.sid).cloned());
         if let Some(host) = existing {
-            if host.is_alive() && host.key == key {
+            let ext_changed = host.transcript_changed_externally();
+            if host.is_alive() && host.key == key && !ext_changed {
                 host.mark_close_after(false);
                 return Ok(host);
             }
             if host.is_alive() {
+                let why = if ext_changed {
+                    "Transcript updated externally — reloading session."
+                } else {
+                    "Session permissions or settings changed."
+                };
                 (self.emit)(json!({
                     "kind": "acp-restart",
                     "id": params.sid,
-                    "why": "Session permissions or settings changed."
+                    "why": why
                 }));
             }
             self.remove_and_shutdown(&params.sid);
@@ -994,6 +1052,26 @@ impl AcpPool {
         if let Some(h) = host {
             h.shutdown_gentle();
             self.write_orphan_registry();
+        }
+    }
+
+    /// Shut down any idle warm host bound to `conversation_id` (used when an external CLI lock clears).
+    pub fn recycle_by_conversation_id(&self, conversation_id: &str) {
+        let matching_sids: Vec<String> = self
+            .hosts
+            .lock()
+            .map(|g| {
+                g.iter()
+                    .filter(|(_, h)| {
+                        !h.is_prompting()
+                            && h.conversation_id().as_deref() == Some(conversation_id)
+                    })
+                    .map(|(sid, _)| sid.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for sid in matching_sids {
+            self.remove_and_shutdown(&sid);
         }
     }
 
@@ -1347,5 +1425,15 @@ mod tests {
         assert_eq!(strip_effort_suffix("gemini-4-hydrogen-low"), "gemini-4-hydrogen");
         assert_eq!(strip_effort_suffix("claude-opus-5-5"), "claude-opus-5-5");
         assert_eq!(tail_chars("abcdef", 3), "def");
+    }
+
+    #[test]
+    fn item_1a_detects_external_transcript_growth_past_flush_grace() {
+        // Unchanged -> false
+        assert!(!detect_external_transcript_growth(1000, 10_000, 1000, 10_000, 10_000));
+        // Grown within 2s flush grace -> false (own async flush)
+        assert!(!detect_external_transcript_growth(1000, 10_000, 1200, 11_500, 10_000));
+        // Grown >2s after last turn -> true (external write)
+        assert!(detect_external_transcript_growth(1000, 10_000, 1500, 15_000, 10_000));
     }
 }

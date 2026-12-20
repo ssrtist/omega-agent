@@ -220,6 +220,32 @@
           </label>
         </fieldset>
         <fieldset class="s-grp">
+          <legend>Voice Dictation (Right Ctrl)</legend>
+          <p class="dim">
+            Double-tap <strong>Right Ctrl</strong> for hands-free streaming dictation, or <strong>hold Right Ctrl</strong> for Push-to-Talk.
+          </p>
+          <div class="s-row">
+            <span>Speech engine (100% offline)</span>
+            <select
+              bind:value={store.voiceEngine}
+              onchange={() => store.scheduleSaveGlobal()}
+            >
+              <option value="auto">Auto (Local Whisper → Windows Offline)</option>
+              <option value="whisper">Local faster-whisper only</option>
+              <option value="windows">Windows Offline Speech (System.Speech)</option>
+            </select>
+          </div>
+          <div class="s-row">
+            <span>Whisper Python path (optional)</span>
+            <input
+              type="text"
+              placeholder="Auto: C:\working\tools\whisper-small\.venv\Scripts\python.exe"
+              bind:value={store.voicePythonPath}
+              onchange={() => store.scheduleSaveGlobal()}
+            />
+          </div>
+        </fieldset>
+        <fieldset class="s-grp">
           <legend>Hints &amp; Profiles</legend>
           <label class="s-chk">
             <input

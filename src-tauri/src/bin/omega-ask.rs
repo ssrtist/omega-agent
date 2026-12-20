@@ -147,6 +147,7 @@ fn split_choices_arg(raw: &str) -> Vec<String> {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ParsedAskArgs {
     from_file: Option<PathBuf>,
+    description: String,
     recommend_arg: Option<usize>,
     from_name: String,
     timeout_secs: Option<u64>,
@@ -162,6 +163,22 @@ fn parse_ask_args(args: &[String]) -> ParsedAskArgs {
             "--file" if i + 1 < args.len() => {
                 out.from_file = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
+            }
+            "--desc" | "--description" if i + 1 < args.len() => {
+                out.description = args[i + 1].trim().to_string();
+                i += 2;
+            }
+            a if a.starts_with("--desc=") => {
+                if let Some(val) = a.strip_prefix("--desc=") {
+                    out.description = val.trim().to_string();
+                }
+                i += 1;
+            }
+            a if a.starts_with("--description=") => {
+                if let Some(val) = a.strip_prefix("--description=") {
+                    out.description = val.trim().to_string();
+                }
+                i += 1;
             }
             "--recommend" if i + 1 < args.len() => {
                 out.recommend_arg = args[i + 1].parse::<usize>().ok();
@@ -625,6 +642,7 @@ fn main() {
     // Parse question + choices + flags
     let parsed = parse_ask_args(&args);
     let from_file = parsed.from_file;
+    let description = parsed.description;
     let recommend_arg = parsed.recommend_arg;
     let from_name = parsed.from_name;
     let default_timeout = env::var("SH_ASK_TIMEOUT")
@@ -660,6 +678,7 @@ fn main() {
         "rid": rid,
         "sid": sid,
         "question": question,
+        "description": description,
         "choices": choices,
         "from": from_name,
         "pid": process::id(),
@@ -710,5 +729,17 @@ mod tests {
         let piped = parse_ask_args(&["Pick one".into(), "--choices=A | B (Recommended)".into()]);
         assert_eq!(piped.explicit_choices, vec!["A", "B (Recommended)"]);
         assert_eq!(detect_recommended(&piped.explicit_choices, None), Some(2));
+
+        let with_desc = parse_ask_args(&[
+            "Choose speech engine?".into(),
+            "--desc".into(),
+            "WebView2 fails in Windows Tauri.".into(),
+            "--choices".into(),
+            "Hybrid".into(),
+            "Native".into(),
+        ]);
+        assert_eq!(with_desc.question_and_positional, vec!["Choose speech engine?"]);
+        assert_eq!(with_desc.description, "WebView2 fails in Windows Tauri.");
+        assert_eq!(with_desc.explicit_choices, vec!["Hybrid", "Native"]);
     }
 }

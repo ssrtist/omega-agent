@@ -572,17 +572,68 @@ pub fn pty_list() -> Vec<Value> {
         .unwrap_or_default()
 }
 
+pub fn is_interactive_agy_tui(kind: &str, resume_sid: &Option<String>) -> bool {
+    resume_sid.is_some() || matches!(kind, "resume" | "agy" | "copilot")
+}
+
 pub fn shutdown_all() {
     let all: Vec<Arc<PtySession>> = pty_map()
         .lock()
         .map(|mut m| m.drain().map(|(_, s)| s).collect())
         .unwrap_or_default();
-    for s in all {
-        close_session_handles(&s);
+    if all.len() <= 1 {
+        for s in all {
+            close_session_handles(&s);
+        }
+        return;
+    }
+    // Close TUI tabs concurrently so multiple 2s `/quit` grace waits run in parallel on app exit
+    let handles: Vec<_> = all
+        .into_iter()
+        .map(|s| {
+            std::thread::spawn(move || {
+                close_session_handles(&s);
+            })
+        })
+        .collect();
+    for h in handles {
+        let _ = h.join();
     }
 }
 
 fn close_session_handles(s: &PtySession) {
+    // Send `/quit` and wait up to 2s for interactive `agy` TUI tabs to flush state & release presence locks
+    #[cfg(windows)]
+    if is_interactive_agy_tui(&s.kind, &s.resume_sid) {
+        let still_running = s
+            .shared
+            .lock()
+            .ok()
+            .map(|g| g.exit_code.is_none())
+            .unwrap_or(false);
+        if still_running {
+            if let Ok(mut w) = s.in_write.lock() {
+                if let Some(f) = w.as_mut() {
+                    let _ = f.write_all(b"/quit\r");
+                    let _ = f.flush();
+                }
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while std::time::Instant::now() < deadline {
+                let exited = s
+                    .shared
+                    .lock()
+                    .ok()
+                    .map(|g| g.exit_code.is_some())
+                    .unwrap_or(true);
+                if exited {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
+    }
+
     if let Ok(mut g) = s.shared.lock() {
         g.closed = true;
         g.channel = None;
@@ -642,5 +693,14 @@ mod tests {
 
         pty_close(&id).unwrap();
         assert!(saw_marker, "ConPTY did not output CONPTY_M6_VERIFIED");
+    }
+
+    #[test]
+    fn interactive_agy_tui_detection() {
+        assert!(is_interactive_agy_tui("resume", &Some("cid-1".into())));
+        assert!(is_interactive_agy_tui("agy", &None));
+        assert!(is_interactive_agy_tui("shell", &Some("cid-2".into())));
+        assert!(!is_interactive_agy_tui("shell", &None));
+        assert!(!is_interactive_agy_tui("skill", &None));
     }
 }

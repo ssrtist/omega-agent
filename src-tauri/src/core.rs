@@ -14,6 +14,7 @@ use crate::permask::PermBroker;
 use crate::sessions;
 use crate::shellperm;
 use crate::shellrun::{kill_tree, valid_shell_key};
+use crate::voice::VoiceManager;
 use crate::workspace::{ensure_item_folder, load_mru, now_epoch_ms, workspace_name};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -99,6 +100,7 @@ pub struct Inner {
     pub hold_bypass: HashSet<String>,
     pub held_sessions: HashSet<String>,
     pub session_conv_ids: HashMap<String, String>,
+    pub prev_external_locks: HashSet<String>,
     pub acp_cap: u32,
     pub context_policy: Value,
 }
@@ -113,6 +115,7 @@ pub struct Core {
     pub permask: PermBroker,
     pub ask_mgr: AskManager,
     pub acp_pool: AcpPool,
+    pub voice: VoiceManager,
     pub connectors: Arc<ConnectorRuntime>,
     pub notify_tracker: Mutex<crate::triage::NewItemTracker>,
     pub inner: Mutex<Inner>,
@@ -170,6 +173,7 @@ impl Core {
             ask_mgr.clone(),
             Arc::clone(&emit),
         );
+        let voice = VoiceManager::new(sh_home.clone(), Arc::clone(&emit));
 
         let conn_conc = config
             .get("connectorConcurrency")
@@ -206,6 +210,7 @@ impl Core {
             permask,
             ask_mgr,
             acp_pool,
+            voice,
             connectors,
             notify_tracker: Mutex::new(crate::triage::NewItemTracker::default()),
             inner: Mutex::new(Inner {
@@ -236,6 +241,7 @@ impl Core {
             g.closing = true;
         }
         self.acp_pool.shutdown_all();
+        self.voice.shutdown();
         self.ask_mgr.stop();
         self.permask.stop();
         self.connectors.flush_expired_deletes(true);
@@ -1669,6 +1675,44 @@ impl Core {
                 Ok(json!({ "ended": ended }))
             }
             "acp_handshake" => crate::acp::handshake(&self.engine_info.path),
+            "voice_status" => {
+                let global = load_global_at(&self.sh_home);
+                let py = args
+                    .get("pythonPath")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| global.get("voicePythonPath").and_then(|v| v.as_str()));
+                Ok(self.voice.status(py))
+            }
+            "voice_start" => {
+                let sid = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let global = load_global_at(&self.sh_home);
+                let mode = args
+                    .get("mode")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| global.get("voiceEngine").and_then(|v| v.as_str()))
+                    .unwrap_or("auto");
+                let py = args
+                    .get("pythonPath")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| global.get("voicePythonPath").and_then(|v| v.as_str()));
+                self.voice.start(sid, mode, py)
+            }
+            "voice_stop" => self.voice.stop(),
+            "external_locks" => {
+                let own_pids = self.acp_pool.active_pids();
+                let locks = sessions::detect_external_agy_locks(&own_pids);
+                let cur_cids: HashSet<String> = locks.keys().cloned().collect();
+                let released: Vec<String> = if let Ok(mut g) = self.inner.lock() {
+                    let prev = std::mem::replace(&mut g.prev_external_locks, cur_cids.clone());
+                    prev.into_iter().filter(|cid| !cur_cids.contains(cid)).collect()
+                } else {
+                    Vec::new()
+                };
+                for cid in released {
+                    self.acp_pool.recycle_by_conversation_id(&cid);
+                }
+                Ok(json!({ "locks": locks }))
+            }
             // ---- Permissions broker (M3: PRM-04..09) ----
             "perm_list" => Ok(json!(self.permask.list_open())),
             "perm_attend" => {

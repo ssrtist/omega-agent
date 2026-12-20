@@ -26,6 +26,7 @@ pub mod shellrun;
 pub mod skills;
 pub mod titlebar;
 pub mod triage;
+pub mod voice;
 pub mod webconn;
 pub mod work;
 pub mod workcache;

@@ -1,10 +1,10 @@
 <script lang="ts">
   import { renderMarkdown } from '../lib/md.ts';
   import {
-    extractQuestionProgress,
     formatChoicePrefix,
-    formatInlineMarkers,
     isDestructiveChoice,
+    splitChoiceLabelAndDetail,
+    splitQuestionAndDescription,
     stripRecommendedTag,
     type ChoiceStyle,
     type OpenAsk,
@@ -28,25 +28,21 @@
     return () => clearInterval(t);
   });
 
-  let splitQ = $derived.by(() => {
-    const lines = ask.question.split(/\r?\n/);
-    const rawTitle = lines[0]?.trim() || 'Question';
-    const parsed = extractQuestionProgress(rawTitle);
-    const rest = lines.slice(1).join('\n').trim();
-    return {
-      progress: ask.progress || parsed.progress,
-      title: parsed.text || 'Question',
-      rest: rest ? formatInlineMarkers(rest) : '',
-    };
-  });
+  let splitQ = $derived(
+    splitQuestionAndDescription(ask.question, ask.description, ask.progress),
+  );
 
   let displayChoices = $derived.by(() =>
     ask.choices.map((choice, idx) => {
       const stripped = stripRecommendedTag(choice);
       const isRec = ask.recommend === idx + 1 || (!ask.recommend && stripped.isRecommended);
+      const cleanLabel = isRec ? stripped.label : choice;
+      const parts = splitChoiceLabelAndDetail(cleanLabel);
       return {
         raw: choice,
-        label: isRec ? stripped.label : choice,
+        label: cleanLabel,
+        title: parts.title,
+        detail: parts.detail,
         isRec,
         destructive: isDestructiveChoice(choice),
         pref: formatChoicePrefix(idx, choiceStyle),
@@ -54,8 +50,10 @@
     }),
   );
 
+  // Stacked readable rows whenever there are >2 choices, any choice has a detail line, or any title is long
   let useRowLayout = $derived(
-    displayChoices.length > 4 || displayChoices.some((c) => c.label.length > 30),
+    displayChoices.length > 2 ||
+      displayChoices.some((c) => Boolean(c.detail) || c.title.length > 28),
   );
 
   let waitingLabel = $derived.by(() => {
@@ -94,12 +92,15 @@
     </button>
   </div>
 
+  <!-- 1. Question -->
   <div class="ac-title md">{@html renderMarkdown(splitQ.title)}</div>
 
-  {#if splitQ.rest}
-    <div class="ac-body md">{@html renderMarkdown(splitQ.rest)}</div>
+  <!-- 2. Plain Description -->
+  {#if splitQ.description}
+    <div class="ac-desc md">{@html renderMarkdown(splitQ.description)}</div>
   {/if}
 
+  <!-- 3. Choices (with recommendation clearly marked) -->
   {#if displayChoices.length > 0}
     <div class="ac-choices" class:rows={useRowLayout}>
       {#each displayChoices as c}
@@ -113,10 +114,17 @@
           onclick={() => onAnswer(c.label)}
         >
           {#if c.pref}<span class="ac-num">{c.pref}</span>{/if}
-          <span class="ac-choice-text">{c.label}</span>
-          {#if c.isRec}
-            <span class="ac-rec-badge">★ Recommended</span>
-          {/if}
+          <span class="ac-choice-body">
+            <span class="ac-choice-top">
+              <span class="ac-choice-title">{c.title}</span>
+              {#if c.isRec}
+                <span class="ac-rec-badge">★ Recommended</span>
+              {/if}
+            </span>
+            {#if c.detail}
+              <span class="ac-choice-detail">{c.detail}</span>
+            {/if}
+          </span>
         </button>
       {/each}
     </div>
@@ -125,15 +133,15 @@
 
 <style>
   .ask-card {
-    margin: 6px 12px 4px;
-    padding: 10px 12px;
-    border: 1px solid var(--warn);
+    margin: 8px 12px 6px;
+    padding: 12px 14px;
+    border: 1px solid color-mix(in srgb, var(--warn) 65%, var(--line));
     border-left: 3px solid var(--warn);
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--warn) 10%, var(--bg));
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--warn) 7%, var(--bg));
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
   }
   .ac-head {
     display: flex;
@@ -153,7 +161,7 @@
     font-weight: 400;
   }
   .ac-progress {
-    padding: 1px 6px;
+    padding: 1px 7px;
     border-radius: 10px;
     border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
     background: var(--bg);
@@ -177,22 +185,25 @@
     background: var(--hover);
   }
   .ac-title {
-    font-size: 13px;
+    font-size: 13.5px;
     font-weight: 600;
+    line-height: 1.38;
     color: var(--fg);
   }
   .ac-title :global(p) {
     margin: 0;
   }
-  .ac-body {
+  .ac-desc {
     font-size: 12.5px;
-    color: var(--fg);
-    max-height: 150px;
+    font-weight: 400;
+    line-height: 1.5;
+    color: var(--dim);
+    max-height: 140px;
     overflow: auto;
     padding-right: 4px;
   }
-  .ac-body :global(p) {
-    margin: 3px 0;
+  .ac-desc :global(p) {
+    margin: 2px 0;
   }
   .ac-choices {
     display: flex;
@@ -203,33 +214,52 @@
   .ac-choices.rows {
     flex-direction: column;
     flex-wrap: nowrap;
-    gap: 5px;
+    gap: 6px;
   }
   .ac-pill {
-    padding: 5px 10px;
+    padding: 6px 12px;
     border-radius: 16px;
     border: 1px solid var(--line);
     background: var(--bg);
     color: var(--fg);
-    font-size: 12px;
+    font-size: 12.5px;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 8px;
     cursor: pointer;
   }
   .ac-pill.row {
     width: 100%;
     border-radius: 6px;
-    padding: 7px 10px;
+    padding: 8px 11px;
     text-align: left;
     justify-content: flex-start;
-    align-items: baseline;
-    gap: 8px;
+    align-items: flex-start;
+    gap: 9px;
   }
-  .ac-choice-text {
+  .ac-choice-body {
     flex: 1;
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .ac-choice-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .ac-choice-title {
+    font-weight: 600;
     line-height: 1.35;
+    color: var(--fg);
+  }
+  .ac-choice-detail {
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.42;
+    color: var(--dim);
   }
   .ac-pill:hover {
     background: var(--hover);
@@ -237,7 +267,11 @@
   }
   .ac-pill.rec {
     border-color: var(--acc);
-    box-shadow: 0 0 0 1px var(--acc);
+    border-left: 3px solid var(--acc);
+    background: color-mix(in srgb, var(--acc) 7%, var(--bg));
+  }
+  .ac-pill.rec:hover {
+    background: color-mix(in srgb, var(--acc) 12%, var(--bg));
   }
   .ac-pill.destructive {
     border-color: var(--err);
@@ -245,11 +279,17 @@
   }
   .ac-num {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: 11.5px;
+    font-weight: 600;
     color: var(--dim);
     flex-shrink: 0;
+    line-height: 1.5;
   }
   .ac-rec-badge {
+    padding: 1px 7px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--acc) 16%, transparent);
+    border: 1px solid color-mix(in srgb, var(--acc) 45%, transparent);
     font-size: 11px;
     font-weight: 600;
     color: var(--acc);

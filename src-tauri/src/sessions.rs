@@ -2,11 +2,11 @@ use crate::config::agy_home;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const INITIAL_TAIL_BYTES: u64 = 6 * 1024 * 1024; // 6 MB per 03 §3.3
 const MAX_STR_LEN: usize = 12_000;
@@ -70,6 +70,28 @@ pub fn transcript_mtime_ms(session_id: &str) -> Option<u64> {
     let modified = meta.modified().ok()?;
     let dur = modified.duration_since(UNIX_EPOCH).ok()?;
     Some(dur.as_millis() as u64)
+}
+
+/// Return `(byte_len, mtime_ms)` of `transcript.jsonl` for external-write detection (1A).
+pub fn transcript_len_and_mtime_ms(session_id: &str) -> Option<(u64, u64)> {
+    let meta = fs::metadata(transcript_path(session_id)).ok()?;
+    let len = meta.len();
+    let modified = meta.modified().ok()?;
+    let dur = modified.duration_since(UNIX_EPOCH).ok()?;
+    Some((len, dur.as_millis() as u64))
+}
+
+pub fn agy_cli_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("SH_TEST_BRAIN_DIR") {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            let pb = PathBuf::from(trimmed);
+            if let Some(parent) = pb.parent() {
+                return parent.to_path_buf();
+            }
+        }
+    }
+    agy_home().join("antigravity-cli")
 }
 
 /// Extract the clean user text from `<USER_REQUEST>...</USER_REQUEST>` wrapper if present.
@@ -344,12 +366,13 @@ pub fn format_system_message(raw: &str) -> String {
 /// Convert a single Antigravity `transcript.jsonl` line into normalized UI events.
 pub fn normalize_transcript_line(line: &str, line_idx: usize) -> Vec<Value> {
     let mut pending = VecDeque::new();
-    normalize_transcript_line_with_pending(line, line_idx, &mut pending)
+    normalize_transcript_line_with_pending(line, line_idx, line_idx as u64, &mut pending)
 }
 
 fn normalize_transcript_line_with_pending(
     line: &str,
     line_idx: usize,
+    line_offset: u64,
     pending_tools: &mut VecDeque<(String, String)>,
 ) -> Vec<Value> {
     let Ok(v) = serde_json::from_str::<Value>(line) else {
@@ -373,7 +396,7 @@ fn normalize_transcript_line_with_pending(
             let content = trim_str(&extract_user_request(raw));
             if !content.is_empty() {
                 out.push(json!({
-                    "id": format!("tr-{step_idx}-user"),
+                    "id": format!("tr-{line_offset}-{step_idx}-user"),
                     "type": "user.message",
                     "timestamp": ts,
                     "data": { "content": content }
@@ -400,10 +423,10 @@ fn normalize_transcript_line_with_pending(
                         .get("id")
                         .and_then(|s| s.as_str())
                         .map(|s| s.to_string())
-                        .unwrap_or_else(|| format!("tc-{step_idx}-{ti}"));
+                        .unwrap_or_else(|| format!("tc-{line_offset}-{step_idx}-{ti}"));
                     pending_tools.push_back((call_id.clone(), tname.to_string()));
                     out.push(json!({
-                        "id": format!("tr-{step_idx}-tool-{ti}"),
+                        "id": format!("tr-{line_offset}-{step_idx}-tool-{ti}"),
                         "type": "tool.execution_start",
                         "timestamp": ts,
                         "data": {
@@ -418,7 +441,7 @@ fn normalize_transcript_line_with_pending(
             // Only emit an assistant bubble when there is visible assistant text (avoid blank bubbles on tool-only steps)
             if !content.is_empty() {
                 out.push(json!({
-                    "id": format!("tr-{step_idx}-asst"),
+                    "id": format!("tr-{line_offset}-{step_idx}-asst"),
                     "type": "assistant.message",
                     "timestamp": ts,
                     "data": {
@@ -434,7 +457,7 @@ fn normalize_transcript_line_with_pending(
             let cache_tok = parse_u64_field(v.get("cache_read_tokens"));
             if in_tok > 0 || out_tok > 0 || cache_tok > 0 {
                 out.push(json!({
-                    "id": format!("tr-{step_idx}-usage"),
+                    "id": format!("tr-{line_offset}-{step_idx}-usage"),
                     "type": "session.usage_checkpoint",
                     "timestamp": ts,
                     "data": {
@@ -452,9 +475,9 @@ fn normalize_transcript_line_with_pending(
             if !content.is_empty() {
                 let (call_id, tool_name) = pending_tools
                     .pop_front()
-                    .unwrap_or_else(|| (format!("tr-gen-{step_idx}"), "tool".to_string()));
+                    .unwrap_or_else(|| (format!("tr-gen-{line_offset}-{step_idx}"), "tool".to_string()));
                 out.push(json!({
-                    "id": format!("tr-{step_idx}-gen"),
+                    "id": format!("tr-{line_offset}-{step_idx}-gen"),
                     "type": "tool.execution_complete",
                     "timestamp": ts,
                     "data": {
@@ -471,7 +494,7 @@ fn normalize_transcript_line_with_pending(
             let content = format_system_message(raw);
             if !content.is_empty() {
                 out.push(json!({
-                    "id": format!("tr-{step_idx}-sys"),
+                    "id": format!("tr-{line_offset}-{step_idx}-sys"),
                     "type": "system.notification",
                     "timestamp": ts,
                     "data": { "content": content }
@@ -562,15 +585,55 @@ pub fn read_events(
             consumed = pos + 1;
         }
     }
-    let text = String::from_utf8_lossy(&slice[..consumed]);
+    let raw_slice = &slice[..consumed];
     let mut events = Vec::new();
     let mut pending_tools: VecDeque<(String, String)> = VecDeque::new();
-    for (idx, line) in text.lines().enumerate() {
+    let mut prev_step: Option<usize> = None;
+    let mut rel_pos: usize = 0;
+    let mut idx: usize = 0;
+    for chunk in raw_slice.split(|&b| b == b'\n') {
+        let line_byte_offset = start + rel_pos as u64;
+        rel_pos += chunk.len() + 1;
+        let line = String::from_utf8_lossy(chunk);
         let t = line.trim();
         if t.is_empty() {
             continue;
         }
-        events.extend(normalize_transcript_line_with_pending(t, idx, &mut pending_tools));
+        if let Ok(v) = serde_json::from_str::<Value>(t) {
+            if let Some(cur_step) = v.get("step_index").and_then(|s| {
+                s.as_str()
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .or_else(|| s.as_u64().map(|n| n as usize))
+            }) {
+                if let Some(prev) = prev_step {
+                    if cur_step <= prev {
+                        let ts = v
+                            .get("created_at")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        events.push(json!({
+                            "id": format!("tr-{line_byte_offset}-fork-{prev}-{cur_step}"),
+                            "type": "system.notification",
+                            "timestamp": ts,
+                            "data": {
+                                "content": format!(
+                                    "Transcript branch detected: step reset {prev} \u{2192} {cur_step} (written concurrently by another client)."
+                                )
+                            }
+                        }));
+                    }
+                }
+                prev_step = Some(cur_step);
+            }
+        }
+        events.extend(normalize_transcript_line_with_pending(
+            t,
+            idx,
+            line_byte_offset,
+            &mut pending_tools,
+        ));
+        idx += 1;
     }
 
     json!({
@@ -580,6 +643,293 @@ pub fn read_events(
         "events": events,
         "truncated": start > 0
     })
+}
+
+/// Inspect active external `agy.exe` processes and Omega TUI terminal tabs to report
+/// which conversation IDs are currently open outside Omega's ACP pool (Items 1C & 3).
+pub fn detect_external_agy_locks(own_acp_pids: &[u32]) -> HashMap<String, Value> {
+    let mut locks: HashMap<String, Value> = HashMap::new();
+
+    // 1. Conversations opened via Omega's own "Resume in TUI" ConPTY tabs
+    let mut tui_pids: HashSet<u32> = HashSet::new();
+    for term in crate::pty::pty_list() {
+        let pid = term.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        if pid > 0 {
+            tui_pids.insert(pid);
+        }
+        if let Some(cid) = term
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            locks.insert(
+                cid.to_string(),
+                json!({
+                    "locked": true,
+                    "source": "tui-tab",
+                    "pids": if pid > 0 { vec![pid] } else { Vec::<u32>::new() }
+                }),
+            );
+        }
+    }
+
+    // 2. Enumerate live external `agy.exe` processes (excluding Omega's own ACP pool & TUI parents)
+    let own_set: HashSet<u32> = own_acp_pids.iter().copied().collect();
+    let ext_procs = list_external_agy_processes(&own_set, &tui_pids);
+    if ext_procs.is_empty() {
+        return locks;
+    }
+
+    let ext_pids: Vec<u32> = ext_procs.iter().map(|(pid, _)| *pid).collect();
+    let earliest_start_ms = ext_procs
+        .iter()
+        .filter_map(|(_, start)| *start)
+        .min()
+        .unwrap_or(0);
+
+    let cli_dir = agy_cli_dir();
+    let presence_dir = cli_dir.join("presence");
+
+    // 2a. Probe `presence/<cid>.lock` OS file sharing locks (exact lock check)
+    let mut recent_presence: HashMap<String, u64> = HashMap::new();
+    if let Ok(entries) = fs::read_dir(&presence_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("lock") {
+                continue;
+            }
+            let Some(cid) = p.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string()) else {
+                continue;
+            };
+            if locks.contains_key(&cid) {
+                continue;
+            }
+            if is_file_held_by_another_process(&p) {
+                locks.insert(
+                    cid,
+                    json!({
+                        "locked": true,
+                        "source": "external-cli",
+                        "pids": ext_pids,
+                        "reason": "presence-lock"
+                    }),
+                );
+                continue;
+            }
+            let mt = file_mtime_ms(&p);
+            if mt > 0 {
+                recent_presence.insert(cid, mt);
+            }
+        }
+    }
+
+    // 2b. Cross-check `history.jsonl` tail for active external CLI conversations when
+    // `presence/<cid>.lock` is used as a timestamp marker rather than an exclusive handle lock.
+    let history_path = cli_dir.join("history.jsonl");
+    let active_from_history = active_conversations_from_history(&history_path, earliest_start_ms);
+    for cid in active_from_history {
+        if locks.contains_key(&cid) {
+            continue;
+        }
+        // Require either presence file touched around/after process launch OR transcript activity after launch
+        let pres_mt = recent_presence.get(&cid).copied().unwrap_or(0);
+        let tr_mt = transcript_mtime_ms(&cid).unwrap_or(0);
+        let floor = earliest_start_ms.saturating_sub(15_000);
+        if earliest_start_ms == 0 || pres_mt >= floor || tr_mt >= floor {
+            locks.insert(
+                cid,
+                json!({
+                    "locked": true,
+                    "source": "external-cli",
+                    "pids": ext_pids,
+                    "reason": "cli-history"
+                }),
+            );
+        }
+    }
+
+    locks
+}
+
+/// Parse the tail of Antigravity CLI's `history.jsonl` to find conversation IDs whose latest
+/// interactive CLI event is not `/quit` and occurred within the active CLI session window.
+pub fn active_conversations_from_history(history_path: &Path, earliest_proc_start_ms: u64) -> Vec<String> {
+    let Ok(mut f) = File::open(history_path) else {
+        return Vec::new();
+    };
+    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let read_len = size.min(128 * 1024) as usize;
+    if read_len == 0 {
+        return Vec::new();
+    }
+    let start = size.saturating_sub(read_len as u64);
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut buf = vec![0u8; read_len];
+    if f.read_exact(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let cutoff = if earliest_proc_start_ms > 0 {
+        earliest_proc_start_ms.saturating_sub(60_000)
+    } else {
+        now_ms.saturating_sub(12 * 3_600 * 1000)
+    };
+
+    // Track latest (timestamp, is_quit) per conversationId
+    let mut latest: HashMap<String, (u64, bool)> = HashMap::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if !t.starts_with('{') {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(t) else {
+            continue;
+        };
+        let Some(cid) = v
+            .get("conversationId")
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.trim().is_empty())
+        else {
+            continue;
+        };
+        let ts = v.get("timestamp").and_then(|n| n.as_u64()).unwrap_or(0);
+        let disp = v.get("display").and_then(|s| s.as_str()).unwrap_or("").trim();
+        let is_quit = disp.eq_ignore_ascii_case("/quit") || disp.eq_ignore_ascii_case("/exit");
+        let entry = latest.entry(cid.to_string()).or_insert((0, false));
+        if ts >= entry.0 {
+            *entry = (ts, is_quit);
+        }
+    }
+
+    latest
+        .into_iter()
+        .filter(|(_, (ts, is_quit))| !*is_quit && *ts >= cutoff)
+        .map(|(cid, _)| cid)
+        .collect()
+}
+
+#[cfg(windows)]
+fn is_file_held_by_another_process(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+        GENERIC_READ, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, OPEN_EXISTING,
+    };
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    unsafe {
+        let h = CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ,
+            0, // FILE_SHARE_NONE: fails with ERROR_SHARING_VIOLATION if any process holds a handle
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        );
+        if h == INVALID_HANDLE_VALUE {
+            let err = GetLastError();
+            return err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION;
+        }
+        CloseHandle(h);
+        false
+    }
+}
+
+#[cfg(not(windows))]
+fn is_file_held_by_another_process(_path: &Path) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn list_external_agy_processes(
+    own_acp_pids: &HashSet<u32>,
+    tui_parent_pids: &HashSet<u32>,
+) -> Vec<(u32, Option<u64>)> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let my_pid = std::process::id();
+    let mut out = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                if name.eq_ignore_ascii_case("agy.exe") {
+                    let pid = entry.th32ProcessID;
+                    let ppid = entry.th32ParentProcessID;
+                    if !own_acp_pids.contains(&pid)
+                        && ppid != my_pid
+                        && !tui_parent_pids.contains(&pid)
+                        && !tui_parent_pids.contains(&ppid)
+                    {
+                        let start_ms = {
+                            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                            if !h.is_null() {
+                                let mut create: FILETIME = std::mem::zeroed();
+                                let mut exit: FILETIME = std::mem::zeroed();
+                                let mut kernel: FILETIME = std::mem::zeroed();
+                                let mut user: FILETIME = std::mem::zeroed();
+                                let ok = GetProcessTimes(h, &mut create, &mut exit, &mut kernel, &mut user);
+                                CloseHandle(h);
+                                if ok != 0 {
+                                    let ticks = ((create.dwHighDateTime as u64) << 32)
+                                        | (create.dwLowDateTime as u64);
+                                    // Windows FILETIME epoch (1601-01-01) -> Unix epoch (1970-01-01)
+                                    const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+                                    ticks.checked_sub(EPOCH_DIFF_100NS).map(|d| d / 10_000)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        };
+                        out.push((pid, start_ms));
+                    }
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn list_external_agy_processes(
+    _own_acp_pids: &HashSet<u32>,
+    _tui_parent_pids: &HashSet<u32>,
+) -> Vec<(u32, Option<u64>)> {
+    Vec::new()
 }
 
 /// Full-text search across Antigravity transcripts (SES-12).
@@ -724,5 +1074,73 @@ mod tests {
         assert_eq!(evs2[1]["type"], "assistant.message");
         assert_eq!(evs2[2]["type"], "session.usage_checkpoint");
         assert_eq!(evs2[2]["data"]["cacheReadTokens"], 800);
+    }
+
+    #[test]
+    fn duplicate_step_indices_have_distinct_ids_and_emit_branch_notice() {
+        let root = std::env::temp_dir().join(format!(
+            "omega-fork-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cid = "test-fork-session";
+        let logs = root.join(cid).join(".system_generated").join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let tr = logs.join("transcript.jsonl");
+        let lines = [
+            r#"{"step_index":263,"type":"USER_INPUT","created_at":"2026-12-19T02:14:11Z","content":"<USER_REQUEST>\nfirst branch\n</USER_REQUEST>"}"#,
+            r#"{"step_index":281,"type":"PLANNER_RESPONSE","created_at":"2026-12-19T02:15:42Z","content":"first reply"}"#,
+            r#"{"step_index":263,"type":"USER_INPUT","created_at":"2026-12-19T02:21:36Z","content":"<USER_REQUEST>\nsecond branch\n</USER_REQUEST>"}"#,
+        ]
+        .join("\n");
+        fs::write(&tr, lines).unwrap();
+
+        std::env::set_var("SH_TEST_BRAIN_DIR", &root);
+        let res = read_events(cid, None, None, None);
+        std::env::remove_var("SH_TEST_BRAIN_DIR");
+        let _ = fs::remove_dir_all(&root);
+
+        let evs = res["events"].as_array().unwrap();
+        let user_msgs: Vec<&Value> = evs.iter().filter(|e| e["type"] == "user.message").collect();
+        assert_eq!(user_msgs.len(), 2, "both duplicated step 263 user messages must be kept");
+        assert_ne!(user_msgs[0]["id"], user_msgs[1]["id"], "IDs must differ by byte offset");
+        assert!(
+            evs.iter().any(|e| {
+                e["type"] == "system.notification"
+                    && e["data"]["content"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("281 \u{2192} 263")
+            }),
+            "must emit a branch detected notification on step reset"
+        );
+    }
+
+    #[test]
+    fn active_conversations_from_history_excludes_quit_sessions() {
+        let p = std::env::temp_dir().join(format!(
+            "omega-hist-test-{}.jsonl",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let body = format!(
+            "{}\n{}\n{}\n",
+            json!({"display":"hello","timestamp": now_ms - 5000,"conversationId":"cid-active"}),
+            json!({"display":"hi","timestamp": now_ms - 6000,"conversationId":"cid-closed"}),
+            json!({"display":"/quit","timestamp": now_ms - 2000,"conversationId":"cid-closed"})
+        );
+        fs::write(&p, body).unwrap();
+        let active = active_conversations_from_history(&p, now_ms - 10_000);
+        let _ = fs::remove_file(&p);
+        assert!(active.contains(&"cid-active".to_string()));
+        assert!(!active.contains(&"cid-closed".to_string()));
     }
 }

@@ -55,6 +55,8 @@ pub struct AskRequest {
     pub sid: String,
     pub question: String,
     #[serde(default)]
+    pub description: String,
+    #[serde(default)]
     pub choices: Vec<String>,
     #[serde(default)]
     pub from: String,
@@ -763,6 +765,7 @@ mod tests {
             rid: "abcdef123456".into(),
             sid: "s1".into(),
             question: "Which branch?".into(),
+            description: String::new(),
             choices: vec!["main".into(), "dev".into()],
             from: String::new(),
             pid: std::process::id(),

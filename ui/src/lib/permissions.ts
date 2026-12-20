@@ -61,6 +61,8 @@ export interface OpenAsk {
   rid: string;
   sid: string;
   question: string;
+  /** Optional plain-language description / context shown beneath the question headline. */
+  description?: string;
   choices: string[];
   from: string;
   pid: number;
@@ -162,6 +164,96 @@ export function stripRecommendedTag(choice: string): { label: string; isRecommen
     return { label: trail[1].trim(), isRecommended: true };
   }
   return { label: raw, isRecommended: false };
+}
+
+/**
+ * Split a question + optional explicit description into a crisp headline Question,
+ * optional `[N/M]` progress badge, and a plain Description body.
+ * Also cleanly separates legacy single-line `Context… Question?` prompts so long
+ * context paragraphs never render as giant bold headings.
+ */
+export function splitQuestionAndDescription(
+  rawQuestion: string,
+  explicitDescription?: string,
+  explicitProgress?: string | null,
+): { progress: string | null; title: string; description: string } {
+  const lines = (rawQuestion || '').split(/\r?\n/);
+  const firstLine = lines[0]?.trim() || 'Question';
+  const parsed = extractQuestionProgress(firstLine);
+  const progress = explicitProgress || parsed.progress;
+  const lineRest = lines.slice(1).join('\n').trim();
+  const expDesc = (explicitDescription || '').trim();
+
+  if (expDesc) {
+    const combinedDesc = lineRest ? `${expDesc}\n\n${lineRest}` : expDesc;
+    return {
+      progress,
+      title: parsed.text || 'Question',
+      description: formatInlineMarkers(combinedDesc),
+    };
+  }
+  if (lineRest) {
+    return {
+      progress,
+      title: parsed.text || 'Question',
+      description: formatInlineMarkers(lineRest),
+    };
+  }
+
+  // Legacy single-line heuristic: if long and multi-sentence ending in `?`,
+  // promote the final question sentence to `title` and keep preceding context as plain `description`.
+  const single = parsed.text || 'Question';
+  if (single.length > 90 && single.endsWith('?')) {
+    const bodyWithoutEndQ = single.slice(0, -1);
+    const lastSepIdx = Math.max(
+      bodyWithoutEndQ.lastIndexOf('. '),
+      bodyWithoutEndQ.lastIndexOf('! '),
+    );
+    if (lastSepIdx > 15) {
+      const ctx = single.slice(0, lastSepIdx + 1).trim();
+      const qSentence = single.slice(lastSepIdx + 2).trim();
+      if (qSentence.length >= 12 && qSentence.length <= 200) {
+        return {
+          progress,
+          title: qSentence,
+          description: formatInlineMarkers(ctx),
+        };
+      }
+    }
+    const colonIdx = single.indexOf(': ');
+    if (colonIdx > 3 && colonIdx <= 65) {
+      const topic = single.slice(0, colonIdx).trim();
+      const after = single.slice(colonIdx + 2).trim();
+      if (after.length >= 15) {
+        return {
+          progress,
+          title: after,
+          description: topic,
+        };
+      }
+    }
+  }
+
+  return { progress, title: single, description: '' };
+}
+
+/**
+ * Split a long choice string (`"Short option - explanation…"` or spaced dash)
+ * into a concise bold `title` and an optional plain `detail` line underneath.
+ */
+export function splitChoiceLabelAndDetail(label: string): { title: string; detail: string } {
+  const s = label.trim();
+  for (const sep of [' \u2014 ', ' \u2013 ', ' - ']) {
+    const idx = s.indexOf(sep);
+    if (idx >= 4 && idx <= 95) {
+      const left = s.slice(0, idx).trim();
+      const right = s.slice(idx + sep.length).trim();
+      if (right.length >= 8) {
+        return { title: left, detail: right };
+      }
+    }
+  }
+  return { title: s, detail: '' };
 }
 
 interface ParsedOptionLine {

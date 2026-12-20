@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { call, pickDialog } from '../lib/api.ts';
   import {
     isDestructiveChoice,
@@ -7,6 +8,15 @@
   } from '../lib/permissions.ts';
   import { store } from '../lib/store.svelte.ts';
   import type { WorkspaceTab } from '../lib/tabs.ts';
+  import {
+    applyVoiceFinal,
+    applyVoicePartial,
+    createDictationAnchor,
+    renderDictationText,
+    RightCtrlController,
+    type DictationAnchor,
+    type DictationMode,
+  } from '../lib/voice.ts';
   import Icon from './Icon.svelte';
   import PermissionCard from './PermissionCard.svelte';
   import QuestionCard from './QuestionCard.svelte';
@@ -29,13 +39,54 @@
   let editingQueueIdx = $state<number | null>(null);
   let editingQueueText = $state('');
   let listeningVoice = $state(false);
+  let voiceMode = $state<DictationMode>('idle');
+  let voiceStatusText = $state('');
+  let voiceEngineUsed = $state('');
+  let voiceTriedWindowsFallback = false;
+  let dictationAnchor: DictationAnchor | null = null;
+  let webViewRec: { stop: () => void } | null = null;
 
-  let prevTabId = tab.id;
+  const rightCtrl = new RightCtrlController({
+    onStart: (mode) => {
+      void startDictation(mode);
+    },
+    onStop: () => {
+      void stopDictation();
+    },
+  });
+
+  onDestroy(() => {
+    rightCtrl.destroy();
+    if (listeningVoice) {
+      void stopDictation();
+    }
+  });
+
+  let prevTabId = '';
   $effect(() => {
-    if (tab.id !== prevTabId) {
-      prevTabId = tab.id;
+    const curId = tab.id;
+    if (curId !== prevTabId) {
+      if (prevTabId && textareaEl) {
+        store.tabCaretState[prevTabId] = {
+          start: textareaEl.selectionStart ?? 0,
+          end: textareaEl.selectionEnd ?? 0,
+        };
+      }
+      prevTabId = curId;
       histIndex = -1;
       savedDraft = '';
+      const savedCaret = store.tabCaretState[curId];
+      requestAnimationFrame(() => {
+        if (!textareaEl || tab.id !== curId) return;
+        const pos = savedCaret
+          ? Math.min(savedCaret.start, text.length)
+          : text.length;
+        const end = savedCaret
+          ? Math.min(savedCaret.end, text.length)
+          : text.length;
+        textareaEl.selectionStart = pos;
+        textareaEl.selectionEnd = end;
+      });
     }
   });
 
@@ -57,6 +108,8 @@
   );
   let isShellMode = $derived(text.trimStart().startsWith('!'));
   let isStarting = $derived(store.startingDraftId === tab.id);
+  let extLock = $derived(tab.kind === 'session' ? store.getExternalLock(tab.id) : null);
+  let isReadOnlyLocked = $derived(tab.kind === 'session' && store.isTabExternallyLocked(tab.id));
 
   let filteredSlash = $derived.by(() => {
     if (!slashOpen) return [];
@@ -107,6 +160,12 @@
   }
 
   function onInput() {
+    if (textareaEl) {
+      store.tabCaretState[tab.id] = {
+        start: textareaEl.selectionStart ?? text.length,
+        end: textareaEl.selectionEnd ?? text.length,
+      };
+    }
     if (histIndex >= 0) histIndex = -1;
     if (tab.kind === 'draft' && text.trim().length > 0 && !tab.edited) {
       store.tabs = store.tabs.map((t) => (t.id === tab.id ? { ...t, edited: true } : t));
@@ -116,6 +175,10 @@
   }
 
   async function submit(ctrlSend = false) {
+    if (isReadOnlyLocked) return;
+    if (listeningVoice) {
+      await stopDictation();
+    }
     const val = text;
     if (!val.trim()) return;
     text = '';
@@ -320,12 +383,32 @@
     focusBox();
   }
 
-  // CMP-14: Push-to-talk WebView2 SpeechRecognition with Win+H fallback
-  function toggleVoice() {
+  // Streaming offline hybrid dictation (Whisper CUDA/CPU -> Windows offline System.Speech -> WebView2/Win+H)
+  function syncDictationIntoBox() {
+    if (!dictationAnchor) return;
+    const merged = renderDictationText(dictationAnchor);
+    text = merged.text;
+    if (tab.kind === 'draft' && text.trim().length > 0 && !tab.edited) {
+      store.tabs = store.tabs.map((t) => (t.id === tab.id ? { ...t, edited: true } : t));
+    }
+    requestAnimationFrame(() => {
+      if (textareaEl) {
+        textareaEl.selectionStart = merged.caret;
+        textareaEl.selectionEnd = merged.caret;
+      }
+    });
+  }
+
+  function startWebViewFallbackVoice() {
     const w = window as unknown as {
       SpeechRecognition?: new () => {
         lang: string;
-        onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+        continuous: boolean;
+        interimResults: boolean;
+        onresult: (e: {
+          resultIndex: number;
+          results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
+        }) => void;
         onend: () => void;
         onerror: () => void;
         start: () => void;
@@ -333,7 +416,12 @@
       };
       webkitSpeechRecognition?: new () => {
         lang: string;
-        onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+        continuous: boolean;
+        interimResults: boolean;
+        onresult: (e: {
+          resultIndex: number;
+          results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
+        }) => void;
         onend: () => void;
         onerror: () => void;
         start: () => void;
@@ -342,27 +430,205 @@
     };
     const Rec = w.SpeechRecognition ?? w.webkitSpeechRecognition;
     if (!Rec) {
-      store.showToast('Voice input is not built in. Use Win+H (Windows dictation).', 'info');
-      focusBox();
+      listeningVoice = false;
+      voiceMode = 'idle';
+      voiceStatusText = '';
+      rightCtrl.resetToIdle();
+      store.showToast('Voice input unavailable. Use Win+H (Windows dictation).', 'info');
       return;
     }
-    const rec = new Rec();
-    rec.lang = 'en-US';
+    try {
+      const rec = new Rec();
+      rec.lang = 'en-US';
+      rec.continuous = true;
+      rec.interimResults = true;
+      webViewRec = rec;
+      voiceEngineUsed = 'webview';
+      voiceStatusText = voiceMode === 'ptt' ? 'Listening (PTT) · WebView' : 'Listening (Hands-free) · WebView';
+      rec.onresult = (ev) => {
+        if (!dictationAnchor) return;
+        let interim = '';
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const r = ev.results[i];
+          const t = r?.[0]?.transcript ?? '';
+          if (r?.isFinal) {
+            dictationAnchor = applyVoiceFinal(dictationAnchor, t);
+          } else {
+            interim += t;
+          }
+        }
+        dictationAnchor = applyVoicePartial(dictationAnchor, interim);
+        syncDictationIntoBox();
+      };
+      rec.onend = () => {
+        webViewRec = null;
+        listeningVoice = false;
+        voiceMode = 'idle';
+        voiceStatusText = '';
+        rightCtrl.resetToIdle();
+      };
+      rec.onerror = () => {
+        webViewRec = null;
+        listeningVoice = false;
+        voiceMode = 'idle';
+        voiceStatusText = '';
+        rightCtrl.resetToIdle();
+        store.showToast('Voice input unavailable. Use Win+H (Windows dictation).', 'info');
+      };
+      rec.start();
+    } catch {
+      listeningVoice = false;
+      voiceMode = 'idle';
+      voiceStatusText = '';
+      rightCtrl.resetToIdle();
+      store.showToast('Voice input unavailable. Use Win+H (Windows dictation).', 'info');
+    }
+  }
+
+  async function startDictation(mode: 'ptt' | 'hands-free', overrideEngine?: 'auto' | 'whisper' | 'windows') {
+    if (isReadOnlyLocked) return;
+    if (!overrideEngine) {
+      voiceTriedWindowsFallback = false;
+      focusBox();
+      const selStart = textareaEl?.selectionStart ?? text.length;
+      const selEnd = textareaEl?.selectionEnd ?? text.length;
+      dictationAnchor = createDictationAnchor(text, selStart, selEnd);
+    }
+    voiceMode = mode;
     listeningVoice = true;
-    rec.onresult = (ev) => {
-      const spoken = ev.results?.[0]?.[0]?.transcript ?? '';
-      if (spoken) text = text ? `${text} ${spoken}` : spoken;
-    };
-    rec.onend = () => {
-      listeningVoice = false;
-      focusBox();
-    };
-    rec.onerror = () => {
-      listeningVoice = false;
-      store.showToast('Voice input is not built in. Use Win+H (Windows dictation).', 'info');
-      focusBox();
-    };
-    rec.start();
+    voiceStatusText = 'Starting mic…';
+    const reqMode = overrideEngine ?? store.voiceEngine;
+    try {
+      const res = await call<{ ok?: boolean; engine?: string; device?: string }>('voice_start', {
+        id: tab.id,
+        mode: reqMode,
+        pythonPath: store.voicePythonPath,
+      });
+      voiceEngineUsed = res?.engine || reqMode;
+      const tag = voiceEngineUsed === 'whisper'
+        ? (res?.device ? `Whisper ${res.device.toUpperCase()}` : 'Whisper')
+        : 'Windows Offline';
+      voiceStatusText = mode === 'ptt' ? `Listening (PTT) · ${tag}` : `Listening (Hands-free) · ${tag}`;
+    } catch (err) {
+      if (reqMode === 'auto' && !voiceTriedWindowsFallback) {
+        voiceTriedWindowsFallback = true;
+        await startDictation(mode, 'windows');
+        return;
+      }
+      if (reqMode === 'whisper') {
+        listeningVoice = false;
+        voiceMode = 'idle';
+        voiceStatusText = '';
+        rightCtrl.resetToIdle();
+        store.showToast(String(err || 'Whisper voice engine unavailable.'), 'warn');
+        return;
+      }
+      startWebViewFallbackVoice();
+    }
+  }
+
+  async function stopDictation() {
+    if (webViewRec) {
+      try {
+        webViewRec.stop();
+      } catch {
+        /* ignore */
+      }
+      webViewRec = null;
+    }
+    const wasListening = listeningVoice;
+    listeningVoice = false;
+    voiceMode = 'idle';
+    voiceStatusText = '';
+    rightCtrl.resetToIdle();
+    if (wasListening) {
+      await call('voice_stop').catch(() => {});
+    }
+    focusBox();
+  }
+
+  function toggleVoice() {
+    if (isReadOnlyLocked) return;
+    if (listeningVoice) {
+      void stopDictation();
+    } else {
+      rightCtrl.setHandsFree();
+      void startDictation('hands-free');
+    }
+  }
+
+  // React to streaming voice events from Rust (`voice-state`, `voice-partial`, `voice-final`)
+  let lastHandledVoiceSeq = 0;
+  $effect(() => {
+    const seq = store.voiceEventSeq;
+    if (seq === lastHandledVoiceSeq) return;
+    lastHandledVoiceSeq = seq;
+    const ev = store.lastVoiceEvent;
+    if (!ev || (ev.id && ev.id !== tab.id)) return;
+    if (ev.kind === 'voice-partial' && dictationAnchor) {
+      dictationAnchor = applyVoicePartial(dictationAnchor, ev.text ?? '');
+      syncDictationIntoBox();
+    } else if (ev.kind === 'voice-final' && dictationAnchor) {
+      dictationAnchor = applyVoiceFinal(dictationAnchor, ev.text ?? '');
+      syncDictationIntoBox();
+    } else if (ev.kind === 'voice-state') {
+      const eng = ev.engine || voiceEngineUsed;
+      const dev = ev.device ? ` ${ev.device.toUpperCase()}` : '';
+      const tag = eng === 'whisper' ? `Whisper${dev}` : eng === 'windows' ? 'Windows Offline' : eng;
+      if (ev.state === 'loading') {
+        voiceStatusText = ev.detail || 'Loading Whisper…';
+      } else if (ev.state === 'listening') {
+        listeningVoice = true;
+        voiceEngineUsed = eng;
+        voiceStatusText =
+          voiceMode === 'ptt' ? `Listening (PTT) · ${tag}` : `Listening (Hands-free) · ${tag}`;
+      } else if (ev.state === 'error') {
+        if (store.voiceEngine === 'auto' && eng === 'whisper' && !voiceTriedWindowsFallback && listeningVoice) {
+          voiceTriedWindowsFallback = true;
+          void startDictation(voiceMode === 'ptt' ? 'ptt' : 'hands-free', 'windows');
+        } else if (listeningVoice) {
+          startWebViewFallbackVoice();
+        }
+      } else if (ev.state === 'idle') {
+        listeningVoice = false;
+        voiceMode = 'idle';
+        voiceStatusText = '';
+        rightCtrl.resetToIdle();
+      }
+    }
+  });
+
+  function isVoiceHotkeyBlockedTarget(target: EventTarget | null): boolean {
+    if (store.activeTabId !== tab.id) return true;
+    if (tab.kind === 'terminal' || tab.kind === 'view') return true;
+    if (isReadOnlyLocked || store.modal || store.paletteOpen) return true;
+    const el = target as HTMLElement | null;
+    if (!el || el === textareaEl) return false;
+    const tag = el.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable) {
+      return true;
+    }
+    return false;
+  }
+
+  function onGlobalVoiceKeyDown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && listeningVoice && store.activeTabId === tab.id) {
+      e.preventDefault();
+      void stopDictation();
+      return;
+    }
+    if (isVoiceHotkeyBlockedTarget(e.target)) return;
+    rightCtrl.onKeyDown(e.code, e.repeat);
+  }
+
+  function onGlobalVoiceKeyUp(e: KeyboardEvent) {
+    if (store.activeTabId !== tab.id) return;
+    rightCtrl.onKeyUp(e.code);
+  }
+
+  function onWindowBlurForVoice() {
+    onBlurWindow();
+    rightCtrl.onBlur();
   }
 
   async function browseDraftFolder() {
@@ -377,7 +643,7 @@
   }
 </script>
 
-<svelte:window onblur={onBlurWindow} />
+<svelte:window onkeydown={onGlobalVoiceKeyDown} onkeyup={onGlobalVoiceKeyUp} onblur={onWindowBlurForVoice} />
 
 <!-- Queue strip above composer (QUE-01) -->
 {#if queue && queue.items.length > 0}
@@ -478,9 +744,29 @@
   />
 {/if}
 
+{#if isReadOnlyLocked && extLock}
+  <div class="ext-lock-banner" role="status">
+    <span class="el-dot"></span>
+    <span class="el-text">
+      {extLock.source === 'tui-tab'
+        ? 'Open in an Omega TUI terminal tab · read-only until it closes (live-updating).'
+        : 'Open in external agy.exe · read-only until it closes (live-updating).'}
+    </span>
+    <button
+      type="button"
+      class="el-force"
+      title="Override read-only lock if stale"
+      onclick={() => store.forceUnlockTab(tab.id)}
+    >
+      Force unlock
+    </button>
+  </div>
+{/if}
+
 <div
   class="composer"
   class:drop-active={dragOver}
+  class:ext-locked={isReadOnlyLocked}
   ondragover={(e) => {
     e.preventDefault();
     dragOver = true;
@@ -699,14 +985,18 @@
       bind:this={textareaEl}
       bind:value={text}
       rows="3"
+      readonly={isReadOnlyLocked}
+      disabled={isReadOnlyLocked}
       style={store.composerH > 0 ? `height:${store.composerH}px` : undefined}
       aria-label="Message to Antigravity"
-      placeholder={activeAsk
-        ? 'Answer the question (Enter answers · Ctrl+Enter sends a normal prompt)…'
-        : tab.kind === 'draft'
-          ? 'First prompt for the new session…'
-          : 'Message Antigravity…'}
-      title="Enter sends · Shift+Enter new line · / commands · ! PowerShell"
+      placeholder={isReadOnlyLocked
+        ? 'Read-only while this session is open in external agy.exe…'
+        : activeAsk
+          ? 'Answer the question (Enter answers · Ctrl+Enter sends a normal prompt)…'
+          : tab.kind === 'draft'
+            ? 'First prompt for the new session…'
+            : 'Message Antigravity…'}
+      title="Enter sends · Shift+Enter new line · Right Ctrl hold=PTT, double-tap=hands-free · / commands · ! PowerShell"
       oninput={onInput}
       onkeydown={onKeyDown}
       onkeyup={onKeyUp}
@@ -783,12 +1073,17 @@
       type="button"
       class="mic-btn"
       class:listening={listeningVoice}
-      title="Voice input (en-US)"
+      disabled={isReadOnlyLocked}
+      title="Voice dictation: click or double-tap Right Ctrl for hands-free · hold Right Ctrl for Push-to-Talk"
       aria-label="Voice input"
       onclick={toggleVoice}
     >
       <Icon name="mic" size={14} />
     </button>
+
+    {#if voiceStatusText}
+      <span class="voice-status" role="status">{voiceStatusText}</span>
+    {/if}
 
     <div class="ctrl-spacer"></div>
 
@@ -800,8 +1095,12 @@
     <button
       type="button"
       class="send-btn"
-      disabled={!text.trim() || isStarting}
-      title={tab.running ? 'A turn is running: Enter queues · Ctrl+Enter steers' : 'Send prompt (Enter)'}
+      disabled={isReadOnlyLocked || !text.trim() || isStarting}
+      title={isReadOnlyLocked
+        ? 'Session is read-only while open in external agy.exe'
+        : tab.running
+          ? 'A turn is running: Enter queues · Ctrl+Enter steers'
+          : 'Send prompt (Enter)'}
       onclick={(e) => submit(e.ctrlKey && Boolean(tab.running))}
     >
       {primaryLabel}
@@ -1119,8 +1418,59 @@
     justify-content: center;
   }
   .mic-btn.listening {
+    background: color-mix(in srgb, var(--err) 15%, var(--panel));
     border-color: var(--err);
     color: var(--err);
+  }
+  .voice-status {
+    font-size: 11px;
+    color: var(--err);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 240px;
+  }
+  .ext-lock-banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 4px 12px 0;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--line));
+    background: color-mix(in srgb, var(--warn) 10%, var(--bg));
+    font-size: 12px;
+    color: var(--fg);
+  }
+  .el-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--warn);
+    flex-shrink: 0;
+  }
+  .el-text {
+    flex: 1;
+    min-width: 0;
+  }
+  .el-force {
+    padding: 2px 8px;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--dim);
+    font-size: 11px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .el-force:hover {
+    color: var(--fg);
+    border-color: var(--warn);
+  }
+  .composer.ext-locked textarea {
+    opacity: 0.65;
+    cursor: not-allowed;
   }
   .ctrl-spacer {
     flex: 1 1 8px;

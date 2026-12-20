@@ -85,6 +85,8 @@
           <span class="badge-view">view</span>
         {:else if tab.kind === 'draft'}
           <span class="badge-new">new</span>
+        {:else if tab.kind === 'session' && store.isTabExternallyLocked(tab.id)}
+          <span class="badge-lock" title="Open in external agy.exe · read-only until it closes">RO</span>
         {/if}
         <span class="tab-title">{tab.title}</span>
         {#if tab.kind === 'session'}
@@ -295,6 +297,16 @@
     background: var(--bg3);
     color: var(--dim);
     font-size: 11px;
+  }
+  .badge-lock {
+    padding: 0 4px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--warn) 18%, transparent);
+    border: 1px solid color-mix(in srgb, var(--warn) 50%, transparent);
+    color: var(--warn);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
   }
   .strip-end {
     display: flex;
