@@ -318,10 +318,43 @@ pub fn run_doctor(
 
 /// Launch interactive `agy acp --login` in a visible console (`ACC-02`).
 pub fn launch_agy_login(agy_path: &str) -> Result<Value, String> {
-    Command::new("cmd.exe")
-        .args(["/c", "start", "Antigravity Sign In", agy_path, "acp", "--login"])
-        .spawn()
-        .map_err(|e| format!("Could not launch agy login: {e}"))?;
+    #[cfg(windows)]
+    {
+        Command::new("cmd.exe")
+            .args(["/c", "start", "Antigravity Sign In", agy_path, "acp", "--login"])
+            .spawn()
+            .map_err(|e| format!("Could not launch agy login: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let shell_cmd = format!("'{}' acp --login", agy_path.replace('\'', "'\\''"));
+        Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                "tell application \"Terminal\"",
+                "-e",
+                "activate",
+                "-e",
+                "do script (item 1 of argv)",
+                "-e",
+                "end tell",
+                "-e",
+                "end run",
+                "--",
+                &shell_cmd,
+            ])
+            .spawn()
+            .map_err(|e| format!("Could not launch agy login: {e}"))?;
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        Command::new(agy_path)
+            .args(["acp", "--login"])
+            .spawn()
+            .map_err(|e| format!("Could not launch agy login: {e}"))?;
+    }
     Ok(json!({ "launched": true }))
 }
 

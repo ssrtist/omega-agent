@@ -1030,13 +1030,8 @@ impl Core {
                 if !target.exists() {
                     return Err(format!("path does not exist: {}", target.display()));
                 }
-                let mut c = Command::new("explorer.exe");
-                if target.is_file() {
-                    c.arg(format!("/select,{}", target.display()));
-                } else {
-                    c.arg(&target);
-                }
-                c.spawn().map_err(|e| format!("reveal failed: {e}"))?;
+                crate::preview::reveal_in_explorer(&target.to_string_lossy())
+                    .map_err(|e| format!("reveal failed: {e}"))?;
                 Ok(json!({ "ok": true }))
             }
             "set_config" => {

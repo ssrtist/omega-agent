@@ -338,7 +338,21 @@ unsafe fn pwstr_to_string(ptr: *const u16) -> String {
     String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
 }
 
-/// Read exact raw credential bytes and UserName from Windows Credential Manager (used for `gemini:antigravity` UTF-8 JSON blobs).
+#[cfg(target_os = "macos")]
+const GO_KEYRING_B64_PREFIX: &str = "go-keyring-base64:";
+
+/// On macOS, `agy` (via `zalando/go-keyring`) stores `gemini:antigravity` as
+/// Keychain service `"gemini"` + account `"antigravity"` with a `go-keyring-base64:` payload.
+#[cfg(target_os = "macos")]
+fn macos_keychain_service_account<'a>(target: &'a str, fallback_user: &'a str) -> (&'a str, &'a str, bool) {
+    if target == "gemini:antigravity" {
+        ("gemini", "antigravity", true)
+    } else {
+        (target, fallback_user, false)
+    }
+}
+
+/// Read exact raw credential bytes and UserName from Windows Credential Manager or macOS Keychain (used for `gemini:antigravity` UTF-8 JSON blobs).
 pub fn read_raw_cred(target: &str) -> Option<RawCred> {
     if use_memory_store() {
         let map = MEM_RAW_CREDS.get_or_init(|| Mutex::new(HashMap::new()));
@@ -369,8 +383,14 @@ pub fn read_raw_cred(target: &str) -> Option<RawCred> {
     }
     #[cfg(target_os = "macos")]
     {
-        let out = std::process::Command::new("/usr/bin/security")
-            .args(["find-generic-password", "-s", target, "-w"])
+        let (service, acct_hint, is_go_keyring) = macos_keychain_service_account(target, CRED_USER);
+        let mut cmd = std::process::Command::new("/usr/bin/security");
+        cmd.args(["find-generic-password", "-s", service]);
+        if is_go_keyring {
+            cmd.args(["-a", acct_hint]);
+        }
+        let out = cmd
+            .arg("-w")
             .stderr(std::process::Stdio::null())
             .output()
             .ok()?;
@@ -383,23 +403,33 @@ pub fn read_raw_cred(target: &str) -> Option<RawCred> {
         if raw_str.is_empty() {
             return None;
         }
-        let bytes = raw_str.into_bytes();
-        // Best-effort account attribute lookup
-        let user_name = std::process::Command::new("/usr/bin/security")
-            .args(["find-generic-password", "-s", target])
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()
-            .and_then(|o| {
-                let txt = String::from_utf8_lossy(&o.stdout);
-                txt.lines().find_map(|line| {
-                    let t = line.trim();
-                    t.strip_prefix("\"acct\"<blob>=\"")
-                        .and_then(|r| r.strip_suffix('"'))
-                        .map(String::from)
+        let bytes = if let Some(b64) = raw_str.strip_prefix(GO_KEYRING_B64_PREFIX) {
+            B64.decode(b64.trim()).ok()?
+        } else {
+            raw_str.into_bytes()
+        };
+        if bytes.is_empty() {
+            return None;
+        }
+        let user_name = if is_go_keyring {
+            acct_hint.to_string()
+        } else {
+            std::process::Command::new("/usr/bin/security")
+                .args(["find-generic-password", "-s", service])
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()
+                .and_then(|o| {
+                    let txt = String::from_utf8_lossy(&o.stdout);
+                    txt.lines().find_map(|line| {
+                        let t = line.trim();
+                        t.strip_prefix("\"acct\"<blob>=\"")
+                            .and_then(|r| r.strip_suffix('"'))
+                            .map(String::from)
+                    })
                 })
-            })
-            .unwrap_or_else(|| CRED_USER.to_string());
+                .unwrap_or_else(|| CRED_USER.to_string())
+        };
         Some(RawCred { user_name, bytes })
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
@@ -409,7 +439,7 @@ pub fn read_raw_cred(target: &str) -> Option<RawCred> {
     }
 }
 
-/// Write exact raw credential bytes and UserName to Windows Credential Manager.
+/// Write exact raw credential bytes and UserName to Windows Credential Manager or macOS Keychain.
 pub fn write_raw_cred(target: &str, user_name: &str, bytes: &[u8]) -> Result<(), String> {
     if bytes.is_empty() {
         return Err("Credential blob cannot be empty.".to_string());
@@ -459,13 +489,19 @@ pub fn write_raw_cred(target: &str, user_name: &str, bytes: &[u8]) -> Result<(),
     }
     #[cfg(target_os = "macos")]
     {
-        let effective_user = if user_name.trim().is_empty() {
+        let fallback_user = if user_name.trim().is_empty() {
             CRED_USER
         } else {
             user_name
         };
-        let val = String::from_utf8(bytes.to_vec())
-            .map_err(|_| "macOS Keychain raw credential must be valid UTF-8.".to_string())?;
+        let (service, effective_user, is_go_keyring) =
+            macos_keychain_service_account(target, fallback_user);
+        let val = if is_go_keyring {
+            format!("{GO_KEYRING_B64_PREFIX}{}", B64.encode(bytes))
+        } else {
+            String::from_utf8(bytes.to_vec())
+                .unwrap_or_else(|_| format!("{GO_KEYRING_B64_PREFIX}{}", B64.encode(bytes)))
+        };
         let status = std::process::Command::new("/usr/bin/security")
             .args([
                 "add-generic-password",
@@ -473,7 +509,7 @@ pub fn write_raw_cred(target: &str, user_name: &str, bytes: &[u8]) -> Result<(),
                 "-a",
                 effective_user,
                 "-s",
-                target,
+                service,
                 "-w",
                 &val,
             ])
@@ -488,7 +524,7 @@ pub fn write_raw_cred(target: &str, user_name: &str, bytes: &[u8]) -> Result<(),
     Ok(())
 }
 
-/// Delete a raw credential entry from Windows Credential Manager.
+/// Delete a raw credential entry from Windows Credential Manager or macOS Keychain.
 pub fn delete_raw_cred(target: &str) {
     if use_memory_store() {
         if let Some(m) = MEM_RAW_CREDS.get() {
@@ -504,8 +540,13 @@ pub fn delete_raw_cred(target: &str) {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("/usr/bin/security")
-            .args(["delete-generic-password", "-s", target])
+        let (service, acct_hint, is_go_keyring) = macos_keychain_service_account(target, CRED_USER);
+        let mut cmd = std::process::Command::new("/usr/bin/security");
+        cmd.args(["delete-generic-password", "-s", service]);
+        if is_go_keyring {
+            cmd.args(["-a", acct_hint]);
+        }
+        let _ = cmd
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
