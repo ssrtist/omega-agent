@@ -387,7 +387,15 @@
             >
               <span class="sdot"></span>
               <span class="stitle">{s.name}</span>
-              <span class="stag">CLI</span>
+              <span
+                class="stag"
+                class:app={s.source === 'app'}
+                title={s.source === 'app'
+                  ? 'Antigravity Desktop App session (read-only)'
+                  : 'Antigravity CLI session'}
+              >
+                {s.source === 'app' ? 'App' : 'CLI'}
+              </span>
               <span class="sage">{formatAge(s.updatedAt)}</span>
               <button
                 type="button"
@@ -916,6 +924,10 @@
     border: 1px solid var(--line);
     font-size: 11px;
     color: var(--dim);
+  }
+  .stag.app {
+    border-color: var(--accent, var(--line));
+    color: var(--accent, var(--dim));
   }
   .sage {
     font-size: 11px;

@@ -427,7 +427,7 @@ impl Core {
                 if req.conversation_id.is_none() {
                     if let Some(cid) = g.session_conv_ids.get(&sid) {
                         req.conversation_id = Some(cid.clone());
-                    } else if !req.is_new && sessions::transcript_path(&sid).is_file() {
+                    } else if !req.is_new && sessions::cli_transcript_path(&sid).is_file() {
                         req.conversation_id = Some(sid.clone());
                     }
                 }

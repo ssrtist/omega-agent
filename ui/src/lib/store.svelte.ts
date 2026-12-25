@@ -1194,6 +1194,11 @@ class AppStore {
   async openSession(session: SessionInfo | { id: string; name: string; cwd?: string }): Promise<void> {
     const existing = this.tabs.find((t) => t.id === session.id);
     if (existing) {
+      if ('source' in session && session.source && existing.source !== session.source) {
+        this.tabs = this.tabs.map((t) =>
+          t.id === existing.id ? { ...t, source: session.source } : t,
+        );
+      }
       this.selectTab(existing.id);
       await this.loadSessionData(existing.id);
       return;
@@ -1204,10 +1209,17 @@ class AppStore {
       title: this.sessionMeta[session.id]?.name || session.name,
       pinned: this.pinnedSessions.includes(session.id),
       running: 'running' in session ? session.running : false,
+      source: 'source' in session ? session.source : undefined,
     };
     this.tabs = [...this.tabs, tab];
     this.selectTab(tab.id);
     await this.loadSessionData(tab.id);
+  }
+
+  isAppReadOnly(tabId: string): boolean {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (tab?.source === 'app') return true;
+    return this.sessions.some((s) => s.id === tabId && s.source === 'app');
   }
 
   getExternalLock(tabId: string): { locked: boolean; source: string; pids: number[] } | null {
@@ -1376,6 +1388,10 @@ class AppStore {
   }
 
   async sendFromComposer(tabId: string, rawText: string, mode: 'send' | 'steer' = 'send'): Promise<void> {
+    if (this.isAppReadOnly(tabId)) {
+      this.showToast('Antigravity App sessions are read-only and cannot be resumed in agy CLI.', 'warn');
+      return;
+    }
     const trimmed = rawText.trim();
     if (!trimmed) return;
     this.setComposerDraft(tabId, '');

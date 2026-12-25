@@ -20,6 +20,7 @@ export interface WorkspaceTab {
   terminalCwd?: string;
   terminalSessionId?: string;
   terminalChatSessionId?: string;
+  source?: string;
 }
 
 export const CLOSED_TABS_LIMIT = 10;

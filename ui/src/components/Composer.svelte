@@ -120,7 +120,9 @@
   let isShellMode = $derived(text.trimStart().startsWith('!'));
   let isStarting = $derived(store.startingDraftId === tab.id);
   let extLock = $derived(tab.kind === 'session' ? store.getExternalLock(tab.id) : null);
+  let isAppReadOnly = $derived(tab.kind === 'session' && store.isAppReadOnly(tab.id));
   let isReadOnlyLocked = $derived(tab.kind === 'session' && store.isTabExternallyLocked(tab.id));
+  let isComposerDisabled = $derived(isReadOnlyLocked || isAppReadOnly);
 
   let filteredSlash = $derived.by(() => {
     if (!slashOpen) return [];
@@ -798,7 +800,14 @@
   />
 {/if}
 
-{#if isReadOnlyLocked && extLock}
+{#if isAppReadOnly}
+  <div class="ext-lock-banner" role="status">
+    <span class="el-dot"></span>
+    <span class="el-text">
+      Antigravity App session · read-only (not resumable in agy CLI).
+    </span>
+  </div>
+{:else if isReadOnlyLocked && extLock}
   <div class="ext-lock-banner" role="status">
     <span class="el-dot"></span>
     <span class="el-text">
@@ -820,7 +829,7 @@
 <div
   class="composer"
   class:drop-active={dragOver}
-  class:ext-locked={isReadOnlyLocked}
+  class:ext-locked={isComposerDisabled}
   ondragover={(e) => {
     e.preventDefault();
     dragOver = true;
@@ -1039,17 +1048,19 @@
       bind:this={textareaEl}
       bind:value={text}
       rows="3"
-      readonly={isReadOnlyLocked}
-      disabled={isReadOnlyLocked}
+      readonly={isComposerDisabled}
+      disabled={isComposerDisabled}
       style={store.composerH > 0 ? `height:${store.composerH}px` : undefined}
       aria-label="Message to Antigravity"
-      placeholder={isReadOnlyLocked
-        ? 'Read-only while this session is open in external agy.exe…'
-        : activeAsk
-          ? 'Answer the question (Enter answers · Ctrl+Enter sends a normal prompt)…'
-          : tab.kind === 'draft'
-            ? 'First prompt for the new session…'
-            : 'Message Antigravity…'}
+      placeholder={isAppReadOnly
+        ? 'Read-only Antigravity Desktop App session…'
+        : isReadOnlyLocked
+          ? 'Read-only while this session is open in external agy.exe…'
+          : activeAsk
+            ? 'Answer the question (Enter answers · Ctrl+Enter sends a normal prompt)…'
+            : tab.kind === 'draft'
+              ? 'First prompt for the new session…'
+              : 'Message Antigravity…'}
       title="Enter sends · Shift+Enter new line · Right Ctrl hold=PTT, double-tap=hands-free · / commands · ! PowerShell"
       oninput={onInput}
       onkeydown={onKeyDown}
@@ -1127,7 +1138,7 @@
       type="button"
       class="mic-btn"
       class:listening={listeningVoice}
-      disabled={isReadOnlyLocked}
+      disabled={isComposerDisabled}
       title={isMac
         ? 'Voice dictation: click or double-tap Right Option (⌥) for hands-free · hold Right Option (⌥) for Push-to-Talk'
         : 'Voice dictation: click or double-tap Right Ctrl for hands-free · hold Right Ctrl for Push-to-Talk'}
@@ -1151,12 +1162,14 @@
     <button
       type="button"
       class="send-btn"
-      disabled={isReadOnlyLocked || !text.trim() || isStarting}
-      title={isReadOnlyLocked
-        ? 'Session is read-only while open in external agy.exe'
-        : tab.running
-          ? 'A turn is running: Enter queues · Ctrl+Enter steers'
-          : 'Send prompt (Enter)'}
+      disabled={isComposerDisabled || !text.trim() || isStarting}
+      title={isAppReadOnly
+        ? 'Antigravity App sessions are read-only'
+        : isReadOnlyLocked
+          ? 'Session is read-only while open in external agy.exe'
+          : tab.running
+            ? 'A turn is running: Enter queues · Ctrl+Enter steers'
+            : 'Send prompt (Enter)'}
       onclick={(e) => submit(e.ctrlKey && Boolean(tab.running))}
     >
       {primaryLabel}

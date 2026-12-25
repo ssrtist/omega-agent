@@ -145,9 +145,11 @@ pub fn resolve_artifact_path(
 
     if let Some(cid) = conv_id.map(str::trim).filter(|s| !s.is_empty()) {
         if !file_name.is_empty() {
-            let brain_candidate = sessions::brain_dir().join(cid).join(&file_name);
-            if brain_candidate.exists() {
-                return brain_candidate;
+            if let Some(brain_dir) = sessions::resolve_session_dir(cid) {
+                let brain_candidate = brain_dir.join(&file_name);
+                if brain_candidate.exists() {
+                    return brain_candidate;
+                }
             }
         }
     }
@@ -573,10 +575,9 @@ pub fn list_brain_artifacts(conv_id: &str) -> Vec<Value> {
     if conv_id.trim().is_empty() {
         return Vec::new();
     }
-    let dir = sessions::brain_dir().join(conv_id);
-    if !dir.is_dir() {
+    let Some(dir) = sessions::resolve_session_dir(conv_id) else {
         return Vec::new();
-    }
+    };
     let mut out = Vec::new();
     if let Ok(rd) = fs::read_dir(&dir) {
         for ent in rd.flatten() {

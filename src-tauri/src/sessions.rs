@@ -57,12 +57,71 @@ pub fn brain_dir() -> PathBuf {
     agy_home().join("antigravity-cli").join("brain")
 }
 
-pub fn transcript_path(session_id: &str) -> PathBuf {
+/// Optional secondary brain directory for Antigravity Desktop App conversations
+/// (`~\.gemini\antigravity\brain`, overridable via `SH_TEST_APP_BRAIN_DIR`).
+/// Skipped when `SH_TEST_BRAIN_DIR` is set unless `SH_TEST_APP_BRAIN_DIR` is also set
+/// so unit tests stay isolated from real user data.
+pub fn app_brain_dir() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("SH_TEST_APP_BRAIN_DIR") {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    if std::env::var("SH_TEST_BRAIN_DIR")
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    Some(agy_home().join("antigravity").join("brain"))
+}
+
+/// All configured session brain roots in priority order: `(path, source, client)`.
+pub fn brain_dirs() -> Vec<(PathBuf, &'static str, &'static str)> {
+    let mut dirs = vec![(brain_dir(), "cli", "agy")];
+    if let Some(app_dir) = app_brain_dir() {
+        dirs.push((app_dir, "app", "antigravity"));
+    }
+    dirs
+}
+
+/// Locate the brain folder for `session_id` across all roots (CLI root has priority).
+pub fn resolve_session_dir(session_id: &str) -> Option<PathBuf> {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    for (root, _, _) in brain_dirs() {
+        let candidate = root.join(trimmed);
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Transcript path strictly inside the primary CLI brain directory (`agy` resumable only).
+pub fn cli_transcript_path(session_id: &str) -> PathBuf {
     brain_dir()
         .join(session_id)
         .join(".system_generated")
         .join("logs")
         .join("transcript.jsonl")
+}
+
+/// Transcript path resolved across all brain roots (CLI first, then Desktop App).
+pub fn transcript_path(session_id: &str) -> PathBuf {
+    if let Some(dir) = resolve_session_dir(session_id) {
+        let tr = dir
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        if tr.is_file() {
+            return tr;
+        }
+    }
+    cli_transcript_path(session_id)
 }
 
 pub fn transcript_mtime_ms(session_id: &str) -> Option<u64> {
@@ -190,11 +249,13 @@ pub fn list_sessions(
     let hide_cwds = compile_regexes(config, "sessionHideCwds");
     let q_lower = query.map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
 
-    let dir = brain_dir();
     let mut rows: Vec<SessionRow> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
-    if let Ok(entries) = fs::read_dir(&dir) {
+    for (dir, root_source, root_client) in brain_dirs() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let p = entry.path();
             if !p.is_dir() {
@@ -203,6 +264,9 @@ pub fn list_sessions(
             let Some(id) = p.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()) else {
                 continue;
             };
+            if seen.contains(&id) {
+                continue;
+            }
             let tr = p
                 .join(".system_generated")
                 .join("logs")
@@ -225,10 +289,11 @@ pub fn list_sessions(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let hosted = meta
-                .and_then(|m| m.get("hosted"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let hosted = root_source == "cli"
+                && meta
+                    .and_then(|m| m.get("hosted"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
 
             let name = meta_name
                 .or_else(|| peek_first_label(&tr))
@@ -241,8 +306,12 @@ pub fn list_sessions(
                 .unwrap_or_else(|| id.chars().take(12).collect());
 
             let is_pinned = pinned_ids.contains(&id);
-            let is_running = running_ids.contains(&id);
-            let q_cnt = queued_counts.get(&id).copied().unwrap_or(0);
+            let is_running = root_source == "cli" && running_ids.contains(&id);
+            let q_cnt = if root_source == "cli" {
+                queued_counts.get(&id).copied().unwrap_or(0)
+            } else {
+                0
+            };
 
             if !is_pinned && !is_running && !hosted {
                 if hide_names.iter().any(|r| r.is_match(&name))
@@ -271,8 +340,16 @@ pub fn list_sessions(
                 live_pids: Vec::new(),
                 running: is_running,
                 queued: q_cnt,
-                source: if hosted { "harness".into() } else { "cli".into() },
-                client: if hosted { "omega".into() } else { "agy".into() },
+                source: if hosted {
+                    "harness".into()
+                } else {
+                    root_source.into()
+                },
+                client: if hosted {
+                    "omega".into()
+                } else {
+                    root_client.into()
+                },
             });
         }
     }
@@ -498,6 +575,36 @@ fn normalize_transcript_line_with_pending(
                     "type": "system.notification",
                     "timestamp": ts,
                     "data": { "content": content }
+                }));
+            }
+        }
+        "ERROR_MESSAGE" => {
+            let err_msg = v
+                .get("error")
+                .and_then(|e| e.as_str())
+                .or_else(|| v.get("content").and_then(|c| c.as_str()))
+                .unwrap_or("")
+                .trim();
+            let code = v
+                .get("error_code")
+                .and_then(|c| {
+                    c.as_str()
+                        .map(|s| s.trim().to_string())
+                        .or_else(|| c.as_i64().map(|n| n.to_string()))
+                })
+                .filter(|s| !s.is_empty());
+            let content = match (code, err_msg.is_empty()) {
+                (Some(c), false) => format!("Error ({c}): {err_msg}"),
+                (Some(c), true) => format!("Error ({c})"),
+                (None, false) => format!("Error: {err_msg}"),
+                (None, true) => String::new(),
+            };
+            if !content.is_empty() {
+                out.push(json!({
+                    "id": format!("tr-{line_offset}-{step_idx}-err"),
+                    "type": "system.notification",
+                    "timestamp": ts,
+                    "data": { "content": trim_str(&content) }
                 }));
             }
         }
@@ -1005,26 +1112,31 @@ pub fn search_sessions(
         return Vec::new();
     }
 
-    let dir = brain_dir();
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-
-    let mut candidates: Vec<(u64, String, PathBuf)> = entries
-        .flatten()
-        .filter_map(|e| {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut candidates: Vec<(u64, String, PathBuf)> = Vec::new();
+    for (dir, _, _) in brain_dirs() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
             let p = e.path();
             if !p.is_dir() {
-                return None;
+                continue;
             }
-            let id = p.file_name()?.to_str()?.to_string();
+            let Some(id) = p.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()) else {
+                continue;
+            };
+            if seen.contains(&id) {
+                continue;
+            }
             let tr = p.join(".system_generated").join("logs").join("transcript.jsonl");
             if !tr.is_file() {
-                return None;
+                continue;
             }
-            Some((file_mtime_ms(&tr), id, tr))
-        })
-        .collect();
+            seen.insert(id.clone());
+            candidates.push((file_mtime_ms(&tr), id, tr));
+        }
+    }
     candidates.sort_by(|a, b| b.0.cmp(&a.0));
 
     let mut hits = Vec::new();
@@ -1199,5 +1311,90 @@ mod tests {
         let _ = fs::remove_file(&p);
         assert!(active.contains(&"cid-active".to_string()));
         assert!(!active.contains(&"cid-closed".to_string()));
+    }
+
+    #[test]
+    fn normalizes_error_message_to_system_notification() {
+        let line = r#"{"step_index":5,"type":"ERROR_MESSAGE","created_at":"2026-12-21T10:15:00Z","error":"quota exceeded","error_code":"RESOURCE_EXHAUSTED"}"#;
+        let evs = normalize_transcript_line(line, 5);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0]["type"], "system.notification");
+        assert_eq!(
+            evs[0]["data"]["content"],
+            "Error (RESOURCE_EXHAUSTED): quota exceeded"
+        );
+    }
+
+    #[test]
+    fn multi_root_lists_app_sessions_and_prefers_cli_on_collision() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let cli_root = std::env::temp_dir().join(format!("omega-cli-brain-{stamp}"));
+        let app_root = std::env::temp_dir().join(format!("omega-app-brain-{stamp}"));
+
+        let write_session = |root: &Path, id: &str, prompt: &str| {
+            let logs = root.join(id).join(".system_generated").join("logs");
+            fs::create_dir_all(&logs).unwrap();
+            let tr = logs.join("transcript.jsonl");
+            let line = json!({
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "created_at": "2026-12-21T10:00:00Z",
+                "content": format!("<USER_REQUEST>\n{prompt}\n</USER_REQUEST>")
+            });
+            fs::write(&tr, format!("{line}\n")).unwrap();
+        };
+
+        write_session(&cli_root, "shared-id", "from cli");
+        write_session(&app_root, "shared-id", "from app");
+        write_session(&app_root, "app-only-id", "desktop app chat");
+
+        std::env::set_var("SH_TEST_BRAIN_DIR", &cli_root);
+        std::env::set_var("SH_TEST_APP_BRAIN_DIR", &app_root);
+
+        let listed = list_sessions(
+            &json!({}),
+            &json!({}),
+            &HashSet::new(),
+            &HashMap::new(),
+            50,
+            &HashSet::new(),
+            None,
+        );
+        let app_tr = transcript_path("app-only-id");
+        let app_cli_tr = cli_transcript_path("app-only-id");
+        let app_evs = read_events("app-only-id", None, None, None);
+        let search_hits = search_sessions("desktop app", None, &json!({}), 10);
+
+        std::env::remove_var("SH_TEST_BRAIN_DIR");
+        std::env::remove_var("SH_TEST_APP_BRAIN_DIR");
+        let _ = fs::remove_dir_all(&cli_root);
+        let _ = fs::remove_dir_all(&app_root);
+
+        let rows = listed["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+
+        let shared = rows.iter().find(|r| r["id"] == "shared-id").unwrap();
+        assert_eq!(shared["source"], "cli");
+        assert_eq!(shared["client"], "agy");
+        assert_eq!(shared["name"], "from cli");
+
+        let app_row = rows.iter().find(|r| r["id"] == "app-only-id").unwrap();
+        assert_eq!(app_row["source"], "app");
+        assert_eq!(app_row["client"], "antigravity");
+        assert_eq!(app_row["name"], "desktop app chat");
+
+        assert!(app_tr.ends_with(Path::new("app-only-id").join(".system_generated").join("logs").join("transcript.jsonl")));
+        assert!(app_cli_tr.starts_with(&cli_root));
+        assert!(!app_cli_tr.exists());
+
+        let evs = app_evs["events"].as_array().unwrap();
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0]["data"]["content"], "desktop app chat");
+
+        assert_eq!(search_hits.len(), 1);
+        assert_eq!(search_hits[0].id, "app-only-id");
     }
 }
