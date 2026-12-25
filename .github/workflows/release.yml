@@ -1,0 +1,363 @@
+name: Build & Release Binaries
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      release_mode:
+        description: 'Release channel to build and publish'
+        type: choice
+        required: true
+        default: latest
+        options:
+          - latest
+          - versioned
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+jobs:
+  prepare:
+    name: Resolve Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.meta.outputs.should_run }}
+      mode: ${{ steps.meta.outputs.mode }}
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      make_latest: ${{ steps.meta.outputs.make_latest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine release metadata
+        id: meta
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          CUR_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CARGO_VER=$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' src-tauri/Cargo.toml | head -n 1)
+          if [ -z "$CARGO_VER" ]; then
+            echo "::error::Could not parse version from src-tauri/Cargo.toml"
+            exit 1
+          fi
+
+          SHOULD_RUN="true"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            MODE="versioned"
+            TAG="${GITHUB_REF_NAME}"
+            TAG_VER="${TAG#v}"
+            if [ "$TAG_VER" != "$CARGO_VER" ]; then
+              echo "::error::Git tag ($TAG) does not match src-tauri/Cargo.toml version ($CARGO_VER)"
+              exit 1
+            fi
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${{ inputs.release_mode }}" == "versioned" ]]; then
+            MODE="versioned"
+            TAG="v${CARGO_VER}"
+          else
+            MODE="latest"
+            TAG="latest"
+            if [[ "${GITHUB_EVENT_NAME}" == "push" && -n "${BEFORE_SHA}" && "${BEFORE_SHA}" != "0000000000000000000000000000000000000000" ]]; then
+              if git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+                CHANGED=$(git diff --name-only "${BEFORE_SHA}" "${CUR_SHA}" || true)
+                if ! printf '%s\n' "$CHANGED" | grep -Eq '^(src-tauri/|ui/|package/|\.github/workflows/release\.yml$)'; then
+                  SHOULD_RUN="false"
+                  echo "No app or packaging files changed on main; skipping rolling latest build."
+                fi
+              fi
+            fi
+          fi
+
+          if [[ "$MODE" == "latest" || "$TAG" == *-* ]]; then
+            IS_PRE="true"
+            MAKE_LATEST="false"
+          else
+            IS_PRE="false"
+            MAKE_LATEST="true"
+          fi
+
+          echo "should_run=${SHOULD_RUN}" >> "$GITHUB_OUTPUT"
+          echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
+          echo "version=${CARGO_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+          echo "make_latest=${MAKE_LATEST}" >> "$GITHUB_OUTPUT"
+          echo "Resolved: should_run=${SHOULD_RUN} mode=${MODE} version=${CARGO_VER} tag=${TAG} prerelease=${IS_PRE} latest=${MAKE_LATEST}"
+
+  build-windows:
+    name: Build Windows (x64)
+    needs: prepare
+    if: needs.prepare.outputs.should_run == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install UI dependencies
+        shell: pwsh
+        run: npm --prefix ui ci
+
+      - name: Build and package Windows binaries
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File package/build-package.ps1
+
+      - name: Stage Windows release assets
+        shell: pwsh
+        env:
+          MODE: ${{ needs.prepare.outputs.mode }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path release-win | Out-Null
+          $zipSrc = "dist/OmegaAgent-v$env:VERSION-win-x64.zip"
+          $exeSrc = "dist/OmegaAgent-Setup-v$env:VERSION.exe"
+          if ($env:MODE -eq 'latest') {
+            Copy-Item $zipSrc "release-win/OmegaAgent-latest-win-x64.zip"
+            Copy-Item $exeSrc "release-win/OmegaAgent-Setup-latest.exe"
+          } else {
+            Copy-Item $zipSrc "release-win/"
+            Copy-Item $exeSrc "release-win/"
+          }
+          Get-ChildItem release-win
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-binaries
+          path: release-win/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (Apple Silicon)
+    needs: prepare
+    if: needs.prepare.outputs.should_run == 'true'
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install UI dependencies
+        shell: bash
+        run: npm --prefix ui ci
+
+      - name: Build and package macOS app bundle
+        shell: bash
+        run: bash package/build-macos.sh --package
+
+      - name: Stage macOS release assets
+        shell: bash
+        env:
+          MODE: ${{ needs.prepare.outputs.mode }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-macos
+          ARCH="$(uname -m)"
+          if [ "$ARCH" = "arm64" ]; then ARCH="arm64"; fi
+          ZIP_SRC="dist/OmegaAgent-v${VERSION}-macos-${ARCH}.zip"
+          DMG_SRC="dist/OmegaAgent-v${VERSION}-macos-${ARCH}.dmg"
+          if [ "$MODE" = "latest" ]; then
+            cp "$ZIP_SRC" "release-macos/OmegaAgent-latest-macos-${ARCH}.zip"
+            cp "$DMG_SRC" "release-macos/OmegaAgent-latest-macos-${ARCH}.dmg"
+          else
+            cp "$ZIP_SRC" "release-macos/"
+            cp "$DMG_SRC" "release-macos/"
+          fi
+          ls -lh release-macos
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-binaries
+          path: release-macos/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build-windows, build-macos]
+    if: needs.prepare.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and release notes
+        shell: bash
+        env:
+          MODE: ${{ needs.prepare.outputs.mode }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum * | sort -k2 > SHA256SUMS.txt
+
+          SHORT_SHA="${SHA:0:7}"
+          NOTES="../release-notes.md"
+          {
+            if [ "$MODE" = "latest" ]; then
+              echo "## Omega Agent — Latest Rolling Build (\`main\` @ \`${SHORT_SHA}\`)"
+              echo ""
+              echo "Automated rolling build from \`main\` (manifest version \`v${VERSION}\`)."
+              echo "For stable releases, see the [Latest stable release](https://github.com/${GITHUB_REPOSITORY}/releases/latest)."
+            else
+              echo "## Omega Agent v${VERSION}"
+              echo ""
+              echo "Official release built from commit \`${SHORT_SHA}\`."
+            fi
+            echo ""
+            echo "### Downloads & SHA-256 Checksums"
+            echo ""
+            echo "| File | Size | SHA-256 |"
+            echo "| :--- | ---: | :--- |"
+            while read -r hash fname; do
+              [ "$fname" = "SHA256SUMS.txt" ] && continue
+              bytes=$(stat -c%s "$fname")
+              mb=$(awk "BEGIN { printf \"%.2f MB\", $bytes / 1048576 }")
+              echo "| \`${fname}\` | ${mb} | \`${hash}\` |"
+            done < SHA256SUMS.txt
+            echo ""
+            echo "### Platform Notes"
+            echo "- **Windows (x64):** Run \`OmegaAgent-Setup-*.exe\` for guided per-user installation, or extract \`OmegaAgent-*-win-x64.zip\` and run \`Setup Omega Agent.cmd\`."
+            echo "- **macOS (Apple Silicon):** Open the \`.dmg\` (or unzip \`.zip\`) and drag \`Omega Agent.app\` to \`/Applications\`. Because this build is ad-hoc signed, clear quarantine on first install: \`xattr -dr com.apple.quarantine \"/Applications/Omega Agent.app\"\`."
+            echo "- **Requirements:** Antigravity CLI (\`agy\`) 1.5.0+ on \`PATH\` (signed in)."
+          } > "$NOTES"
+
+          cat "$NOTES"
+
+      - name: Publish rolling 'latest' pre-release
+        if: needs.prepare.outputs.mode == 'latest'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest "$SHA"
+          git push origin refs/tags/latest --force
+
+          if gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit latest \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Omega Agent Latest (main)" \
+              --notes-file release-notes.md \
+              --prerelease \
+              --latest=false
+            gh release upload latest release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            gh release create latest release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Omega Agent Latest (main)" \
+              --notes-file release-notes.md \
+              --prerelease \
+              --latest=false \
+              --verify-tag
+          fi
+
+      - name: Publish official versioned release
+        if: needs.prepare.outputs.mode == 'versioned'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          IS_PRE: ${{ needs.prepare.outputs.is_prerelease }}
+          MAKE_LATEST: ${{ needs.prepare.outputs.make_latest }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag "${TAG}" "${SHA}"
+            git push origin "refs/tags/${TAG}"
+          fi
+
+          FLAGS=()
+          if [ "$IS_PRE" = "true" ]; then
+            FLAGS+=(--prerelease --latest=false)
+          else
+            FLAGS+=(--latest)
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Omega Agent ${TAG}" \
+              --notes-file release-notes.md \
+              "${FLAGS[@]}"
+            gh release upload "$TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Omega Agent ${TAG}" \
+              --notes-file release-notes.md \
+              --generate-notes \
+              "${FLAGS[@]}" \
+              --verify-tag
+          fi
+
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isPrerelease,isLatest,assets
