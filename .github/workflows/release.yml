@@ -360,4 +360,9 @@ jobs:
               --verify-tag
           fi
 
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isPrerelease,isLatest,assets
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isPrerelease,url,assets
+          if [ "$MAKE_LATEST" = "true" ]; then
+            LATEST_TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
+            echo "Verified /releases/latest -> ${LATEST_TAG}"
+            test "$LATEST_TAG" = "$TAG"
+          fi
