@@ -106,3 +106,33 @@ test('LNK-06: renderMarkdown preserves file:/// links, auto-linkifies paths/file
     (globalThis as unknown as { document?: unknown }).document = prevDoc;
   }
 });
+
+test('RPN-04 ReDoS regression: FILE_LINK_RE handles valid parens, rejects empty file:///, and fails fast on truncated links', () => {
+  const validMd =
+    'See [Song (Remastered 2009).mp4](file:///C:/working/projects/lyric-videos/output/Song%20(Remastered%202009).mp4) and [empty](file:///).';
+  const validArts = extractTurnArtifacts(
+    [{ id: 'r1', type: 'assistant.message', data: { content: validMd } }],
+    'Turn 1',
+  );
+  assert.ok(
+    validArts.some(
+      (a) => a.kind === 'file' && a.value.endsWith('Song (Remastered 2009).mp4'),
+    ),
+  );
+  assert.ok(!validArts.some((a) => a.label === 'empty'));
+
+  const malformedSamples = [
+    '[Here Comes the Sun - Retro Sunshine Stanza Karaoke.mp4](file:///C:/working/projects/lyric-videos/output/Here%20Comes%20the%20S <truncated 975 bytes>...',
+    `[huge](file:///C:/${'a'.repeat(500)} <truncated>`,
+    '[store.svelte.ts](file:///C:/working/git-repos/agent-omega/ui/src/lib/store.svelte\n)',
+  ];
+  const t0 = performance.now();
+  for (let i = 0; i < malformedSamples.length; i += 1) {
+    extractTurnArtifacts(
+      [{ id: `m${i}`, type: 'assistant.message', data: { content: malformedSamples[i] } }],
+      'Turn 1',
+    );
+  }
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 100, `Expected < 100 ms, took ${elapsedMs.toFixed(1)} ms`);
+});

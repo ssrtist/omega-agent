@@ -26,7 +26,7 @@ export interface ClassifiedLink {
 }
 
 const WIN_PATH_RE = /(?<![A-Za-z0-9_])([A-Za-z]:\\(?:[^\\/:*?"<>|\r\n`\s]+\\)*[^\\/:*?"<>|\r\n`\s]+)/g;
-const FILE_LINK_RE = /\[([^\]]+)\]\((file:\/\/\/(?:[^()\s]+|\([^()\s]*\))+)\)/gi;
+const FILE_LINK_RE = /\[([^\]]+)\]\((file:\/\/\/(?=[^\s)])[^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\)/gi;
 const HTTP_URL_RE = /https?:\/\/[^\s<>"')\]`]+/g;
 const ITEM_LINK_RE = /\[([^\]]+)\]\(item:([^/\s)]+)\/([^)\s]+)\)/g;
 
